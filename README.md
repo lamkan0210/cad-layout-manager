@@ -20,10 +20,10 @@
 
 | 版本 | 用途 |
 |---|---|
-| [实务版 Excel 直接下载](https://github.com/lamkan0210/cad-layout-manager/raw/refs/heads/main/workbooks/CAD-Layout-Manager-%E5%AE%9E%E5%8A%A1%E7%89%88.xlsm) | 空白项目台账，复制到自己的项目目录，填入真实 DWG 的备份副本。 |
+| [实务版 Excel 文件页](workbooks/CAD-Layout-Manager-实务版.xlsm) | 空白项目台账，复制到自己的项目目录，填入真实 DWG 的备份副本。 |
 | [演示版及示例完整项目](https://github.com/lamkan0210/cad-layout-manager/archive/refs/heads/main.zip) | 带两行虚构示例。下载整个项目后将 samples/demo.dxf 在 AutoCAD 中另存为 demo.dwg。 |
 
-**不再需要手动导入 VBA，也不需要每次使用 AI Agent。**
+**不再需要手动导入 VBA，也不需要每次使用 AI Agent。** 若单文件下载不顺畅，请直接下载完整 ZIP，解压后在 workbooks 文件夹打开对应工作簿。
 
 1. 在 Windows 启动 AutoCAD，打开实务版 Excel（按单位安全策略审查并允许运行宏）。
 2. 点击 **选择图纸**，指定 DWG 备份副本；点击 **打开图纸**。
