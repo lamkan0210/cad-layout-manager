@@ -66,9 +66,36 @@ Private Function FS() As Object
     Set FS = CreateObject("Scripting.FileSystemObject")
 End Function
 
+Private Function ExistsFile(ByVal path As String) As Boolean
+    Dim f As Object
+    Set f = FS()
+    ExistsFile = f.FileExists(path)
+End Function
+
+Private Function JoinPath(ByVal folder As String, ByVal name As String) As String
+    Dim f As Object
+    Set f = FS()
+    JoinPath = f.BuildPath(folder, name)
+End Function
+
+Private Function RowDwg(ByVal s As Worksheet, ByVal r As Long) As String
+    Dim raw As String
+    raw = T(s.Cells(r, 2).Value2)
+    If Len(raw) = 0 Then raw = Config("DEFAULT_DWG")
+    RowDwg = ResolvePath(raw)
+End Function
+
+Private Function CommonValue(ByVal v As Variant, ByVal key As String) As String
+    Dim value As String
+    value = T(v)
+    If Len(value) = 0 Then value = Config(key)
+    CommonValue = value
+End Function
+
 Private Function ResolvePath(ByVal p As String) As String
     If Len(p) = 0 Then Exit Function
     If Len(ThisWorkbook.Path) = 0 Then Err.Raise 5, , "Save the workbook first"
+    If InStr(1, ThisWorkbook.Path, "://", vbTextCompare) > 0 Then Err.Raise 5, , "Use a locally synced workbook folder, not a web URL"
     Dim f As Object
     Set f = FS()
     If Mid$(p, 2, 1) <> ":" And Left$(p, 2) <> "\\" Then p = f.BuildPath(ThisWorkbook.Path, p)
@@ -97,7 +124,7 @@ Private Function CadApp() As Object
     On Error Resume Next
     Set CadApp = GetObject(, "AutoCAD.Application")
     On Error GoTo 0
-    If CadApp Is Nothing Then Err.Raise 5, , "Start Windows AutoCAD and open a DWG first"
+    If CadApp Is Nothing Then Err.Raise 5, , "Start Windows AutoCAD first"
 End Function
 
 Private Function GetOpenDoc(ByVal app As Object, ByVal path As String) As Object
@@ -126,6 +153,9 @@ Private Function MarkBlock(ByVal l As Object, ByVal name As String) As Object
     For Each e In l.Block
         If e.ObjectName = "AcDbBlockReference" Then
             nm = e.Name
+            On Error Resume Next
+            nm = e.EffectiveName
+            On Error GoTo 0
             If StrComp(nm, name, vbTextCompare) = 0 Then
                 If Not MarkBlock Is Nothing Then Err.Raise 5, , "More than one matching title block: " & l.Name
                 Set MarkBlock = e
@@ -166,14 +196,14 @@ End Function
 
 Private Function TagVal(ByVal s As Worksheet, ByVal r As Long, ByVal tag As String) As String
     Select Case UCase$(tag)
-    Case "PROJECT": TagVal = T(s.Cells(r, 9).Value2)
+    Case "PROJECT": TagVal = CommonValue(s.Cells(r, 9).Value2, "PROJECT_DEFAULT")
     Case "NUMBER": TagVal = T(s.Cells(r, 3).Value2)
     Case "TITLE": TagVal = T(s.Cells(r, 4).Value2)
     Case "SCALE": TagVal = T(s.Cells(r, 5).Value2)
     Case "PAPER": TagVal = T(s.Cells(r, 6).Value2)
-    Case "REV": TagVal = T(s.Cells(r, 10).Value2)
-    Case "DATE": TagVal = T(s.Cells(r, 11).Text)
-    Case "DESIGNER": TagVal = T(s.Cells(r, 12).Value2)
+    Case "REV": TagVal = CommonValue(s.Cells(r, 10).Value2, "REV_DEFAULT")
+    Case "DATE": TagVal = CommonValue(s.Cells(r, 11).Value2, "DATE_DEFAULT")
+    Case "DESIGNER": TagVal = CommonValue(s.Cells(r, 12).Value2, "DESIGNER_DEFAULT")
     End Select
 End Function
 
@@ -214,13 +244,20 @@ Private Function AttrDict(ByVal b As Object) As Object
     Set AttrDict = d
 End Function
 
-Private Sub ApplyAttrs(ByVal b As Object, ByVal s As Worksheet, ByVal r As Long)
-    Dim d As Object, k As Variant, a As Object
+Private Sub ApplyAttrs(ByVal b As Object, ByVal s As Worksheet, ByVal r As Long, Optional ByVal updating As Boolean = False)
+    Dim d As Object, k As Variant, a As Object, value As String
     Set d = AttrDict(b)
     For Each k In d.Keys
         Set a = d(k)
-        a.TextString = TagVal(s, r, CStr(k))
-        a.Update
+        value = TagVal(s, r, CStr(k))
+        If value = "!CLEAR" Then
+            If CStr(k) = "NUMBER" Or CStr(k) = "TITLE" Or CStr(k) = "PAPER" Or CStr(k) = "SCALE" Then Err.Raise 5, , "Required field cannot be cleared"
+            a.TextString = ""
+            a.Update
+        ElseIf Not updating Or Len(value) > 0 Then
+            a.TextString = value
+            a.Update
+        End If
     Next
     b.Update
 End Sub
@@ -405,7 +442,7 @@ Private Sub PrintLayout(ByVal doc As Object, ByVal l As Object, ByVal paper As S
     If l.ConfigName <> Config("PC3", "AutoCAD PDF (General Documentation).pc3") Then Err.Raise 5, , "Layout does not use configured PDF device; configure it before export"
     doc.SetVariable "BACKGROUNDPLOT", 0
     ok = doc.Plot.PlotToFile(file)
-    If Not ok Or Not FS().FileExists(file) Then Err.Raise 5, , "Plot did not produce a PDF"
+    If Not ok Or Not ExistsFile(file) Then Err.Raise 5, , "Plot did not produce a PDF"
 cleanup:
     n = Err.Number: msg = Err.Description
     On Error Resume Next
@@ -445,11 +482,11 @@ End Function
 Private Function ValidateRow(ByVal s As Worksheet, ByVal r As Long) As String
     Dim p As String, n As String, w As Double, h As Double, den As Double
     Dim x1 As Double, y1 As Double, x2 As Double, y2 As Double
-    p = ResolvePath(T(s.Cells(r, 2).Value2))
+    p = RowDwg(s, r)
     If Len(p) = 0 Or LCase$(Right$(p, 4)) <> ".dwg" Then Err.Raise 5, , "Provide a DWG path"
-    If Not FS().FileExists(p) Then Err.Raise 5, , "DWG not found: " & p
-    If Not SafeName(T(s.Cells(r, 3).Value2)) Then Err.Raise 5, , "Invalid sheet number"
-    If Len(T(s.Cells(r, 4).Value2)) = 0 Then Err.Raise 5, , "Title required"
+    If Not ExistsFile(p) Then Err.Raise 5, , "DWG not found: " & p
+    If Not SafeName(T(s.Cells(r, 3).Value2)) Or T(s.Cells(r, 3).Value2) = "!CLEAR" Then Err.Raise 5, , "Invalid sheet number"
+    If Len(T(s.Cells(r, 4).Value2)) = 0 Or T(s.Cells(r, 4).Value2) = "!CLEAR" Then Err.Raise 5, , "Title required"
     den = ScaleDenom(T(s.Cells(r, 5).Value2))
     PaperSize T(s.Cells(r, 6).Value2), w, h
     n = T(s.Cells(r, 7).Value2)
@@ -486,7 +523,7 @@ Private Sub ApplyOne(ByVal s As Worksheet, ByVal r As Long, ByVal action As Stri
     Dim doc As Object, l As Object, b As Object, p As String, name As String, file As String, blockName As String
     Dim undoStarted As Boolean, n As Long, msg As String
     On Error GoTo failed
-    p = ResolvePath(T(s.Cells(r, 2).Value2)): name = T(s.Cells(r, 7).Value2)
+    p = RowDwg(s, r): name = T(s.Cells(r, 7).Value2)
     Set doc = GetOpenDoc(app, p)
     doc.Activate
     Set l = FindLayout(doc, name)
@@ -506,11 +543,11 @@ Private Sub ApplyOne(ByVal s As Worksheet, ByVal r As Long, ByVal action As Stri
         blockName = BlockForPaper(T(s.Cells(r, 6).Value2))
         Set b = MarkBlock(l, blockName)
         If b Is Nothing Then Err.Raise 5, , "Matching title block not found"
-        ApplyAttrs b, s, r
+        ApplyAttrs b, s, r, True
         doc.Regen 1
     Case "PDF"
         If l Is Nothing Then Err.Raise 5, , "Layout not found"
-        file = UniqueFile(FS().BuildPath(OutputFolder(), T(s.Cells(r, 3).Value2) & ".pdf"))
+        file = UniqueFile(JoinPath(OutputFolder(), T(s.Cells(r, 3).Value2) & ".pdf"))
         PrintLayout doc, l, T(s.Cells(r, 6).Value2), file
     End Select
     If undoStarted Then doc.EndUndoMark
@@ -566,7 +603,7 @@ Private Sub RunSelected(ByVal action As String)
     ' Resolve every selected document before performing writes.
     Dim d As Object
     For Each k In valid.Keys
-        Set d = GetOpenDoc(app, ResolvePath(T(s.Cells(CLng(k), 2).Value2)))
+        Set d = GetOpenDoc(app, RowDwg(s, CLng(k)))
         If action = "CREATE" Or action = "UPDATE" Then
             If Not d.Saved Or d.ReadOnly Then Err.Raise 5, , "Save all target DWGs and ensure writable before running."
         End If
@@ -590,24 +627,32 @@ Private Sub RunImport()
     On Error GoTo failed
     Dim app As Object, doc As Object, l As Object, s As Worksheet, r As Long
     Dim seen As Object, key As String, x As Long, paper As Variant, b As Object, attrs As Object, k As Variant, a As Object
+    Dim targets As Object
     Set app = CadApp()
     Set s = WS(SHEETS_NAME)
+    Set targets = SelectedDwgPaths(s)
+    If targets.Count = 0 Then Err.Raise 5, , "Choose a default DWG or select rows with DWG paths first"
+    For Each k In targets.Keys
+        Set doc = GetOpenDoc(app, CStr(k))
+    Next
     Set seen = CreateObject("Scripting.Dictionary"): seen.CompareMode = vbTextCompare
     For x = FIRST_ROW To LastRow(s)
-        If Len(T(s.Cells(x, 2).Value2)) > 0 And Len(T(s.Cells(x, 7).Value2)) > 0 Then
-            key = ResolvePath(T(s.Cells(x, 2).Value2)) & "|" & T(s.Cells(x, 7).Value2)
+        If Len(RowDwg(s, x)) > 0 And Len(T(s.Cells(x, 7).Value2)) > 0 Then
+            key = RowDwg(s, x) & "|" & T(s.Cells(x, 7).Value2)
             If Not seen.Exists(key) Then seen.Add key, True
         End If
     Next
     r = LastRow(s) + 1: If r < FIRST_ROW Then r = FIRST_ROW
     For Each doc In app.Documents
-        If Len(doc.Path) > 0 Then
+        If Len(doc.Path) > 0 And targets.Exists(doc.FullName) Then
             For Each l In doc.Layouts
                 key = doc.FullName & "|" & l.Name
                 If Not l.ModelType And Not seen.Exists(key) Then
                     If r > MAX_ROWS Then Err.Raise 5, , "Import limit reached"
                     s.Cells(r, 1).Value2 = "N"
+                    s.Cells(r, 2).NumberFormat = "@"
                     s.Cells(r, 2).Value2 = doc.FullName
+                    s.Cells(r, 7).NumberFormat = "@"
                     s.Cells(r, 7).Value2 = l.Name
                     s.Cells(r, 17).Value2 = "REVIEW"
                     s.Cells(r, 18).Value2 = "Imported layout; confirm missing values"
@@ -655,6 +700,10 @@ Public Sub InstallButtons()
     ' Run explicitly once after importing the module. No Trust Center changes.
     Dim sh As Worksheet, labels As Variant, actions As Variant, i As Long, bt As Shape
     Set sh = WS(SHEETS_NAME)
+    If Config("PREBUILT_BUTTONS") = "Y" Then
+        MsgBox "The workbook already includes action buttons.", vbInformation
+        Exit Sub
+    End If
     labels = Array("Preview", "Create", "Update", "Import CAD", "Export PDF")
     actions = Array("PreviewSelection", "CreateLayouts", "UpdateAttributes", "ImportLayouts", "ExportPDF")
     sh.Rows(3).RowHeight = 30
@@ -670,5 +719,86 @@ Public Sub InstallButtons()
         bt.TextFrame.Characters.Font.Color = RGB(255, 255, 255)
         bt.TextFrame.Characters.Font.Bold = True
         bt.OnAction = "'" & Replace(ThisWorkbook.Name, "'", "''") & "'!" & actions(i)
+    Next
+End Sub
+
+Public Sub ChooseDefaultDWG()
+    ' Choose one local DWG explicitly; this changes the register only.
+    On Error GoTo failed
+    Dim result As Variant, sh As Worksheet, r As Long
+    result = Application.GetOpenFilename("AutoCAD DWG (*.dwg),*.dwg", , "Select target DWG")
+    If VarType(result) = vbBoolean Then Exit Sub
+    Set sh = WS(CONFIG_NAME)
+    For r = 4 To sh.Cells(sh.Rows.Count, 1).End(xlUp).Row
+        If UCase$(T(sh.Cells(r, 1).Value2)) = "DEFAULT_DWG" Then
+            sh.Cells(r, 2).NumberFormat = "@"
+            sh.Cells(r, 2).Value2 = CStr(result)
+            MsgBox "Default DWG selected. Open it in AutoCAD before using the tool.", vbInformation
+            Exit Sub
+        End If
+    Next
+    Err.Raise 5, , "DEFAULT_DWG is missing from Config"
+failed:
+    MsgBox Err.Description, vbExclamation
+End Sub
+
+Private Function SelectedDwgPaths(ByVal s As Worksheet) As Object
+    Dim paths As Object, r As Long, p As String, selectedCount As Long
+    Set paths = CreateObject("Scripting.Dictionary")
+    paths.CompareMode = vbTextCompare
+    For r = FIRST_ROW To LastRow(s)
+        If Selected(s.Cells(r, 1).Value2) Then
+            selectedCount = selectedCount + 1
+            p = RowDwg(s, r)
+            If Len(p) = 0 Or LCase$(Right$(p, 4)) <> ".dwg" Then Err.Raise 5, , "Selected row has no valid DWG path"
+            If Not ExistsFile(p) Then Err.Raise 5, , "DWG not found: " & p
+            If Not paths.Exists(p) Then paths.Add p, True
+        End If
+    Next
+    If selectedCount = 0 Then
+        p = ResolvePath(Config("DEFAULT_DWG"))
+        If Len(p) > 0 Then
+            If LCase$(Right$(p, 4)) <> ".dwg" Or Not ExistsFile(p) Then Err.Raise 5, , "Default DWG not found: " & p
+            paths.Add p, True
+        End If
+    End If
+    Set SelectedDwgPaths = paths
+End Function
+
+Public Sub OpenSelectedDWGs()
+    ' Open only explicitly selected local DWGs, or the configured default.
+    On Error GoTo failed
+    Dim s As Worksheet, paths As Object, app As Object, d As Object, k As Variant, found As Boolean
+    Set s = WS(SHEETS_NAME)
+    Set paths = SelectedDwgPaths(s)
+    If paths.Count = 0 Then Err.Raise 5, , "Choose a default DWG or select rows with DWG paths first"
+    If MsgBox("Open " & paths.Count & " DWG file(s) in AutoCAD?", vbQuestion + vbYesNo + vbDefaultButton2) <> vbYes Then Exit Sub
+    Set app = CadApp()
+    For Each k In paths.Keys
+        found = False
+        For Each d In app.Documents
+            If StrComp(d.FullName, CStr(k), vbTextCompare) = 0 Then found = True: Exit For
+        Next
+        If Not found Then Set d = app.Documents.Open(CStr(k))
+    Next
+    MsgBox "Selected DWGs are open. No drawing was automatically saved.", vbInformation
+    Exit Sub
+failed:
+    MsgBox Err.Description, vbExclamation
+End Sub
+
+Public Sub SelectAllRows()
+    Dim s As Worksheet, r As Long
+    Set s = WS(SHEETS_NAME)
+    For r = FIRST_ROW To LastRow(s)
+        If Len(T(s.Cells(r, 3).Value2)) > 0 And Len(T(s.Cells(r, 4).Value2)) > 0 Then s.Cells(r, 1).Value2 = "Y"
+    Next
+End Sub
+
+Public Sub ClearAllRows()
+    Dim s As Worksheet, r As Long
+    Set s = WS(SHEETS_NAME)
+    For r = FIRST_ROW To LastRow(s)
+        If Len(T(s.Cells(r, 1).Value2)) > 0 Then s.Cells(r, 1).Value2 = "N"
     Next
 End Sub

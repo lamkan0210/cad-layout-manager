@@ -3,7 +3,7 @@
 
 > **把重复出图交给程序，把时间留给设计。**
 
-`v0.1.0 开发预览` · `中文台账` · `Windows / Excel / AutoCAD`
+`v0.2.0 开发预览` · `中文台账` · `Windows / Excel / AutoCAD`
 
 **一张 Excel 台账，统一管理多份 DWG 的图纸布局、图框属性和 PDF 出图任务。**
 
@@ -12,9 +12,28 @@
 [下载完整项目](https://github.com/lamkan0210/cad-layout-manager/archive/refs/heads/main.zip) · [使用指南](docs/USER-GUIDE.md) · [实机验收清单](docs/ACCEPTANCE.md) · [测试记录](docs/TEST-REPORT.md)
 
 > [!IMPORTANT]
-> 这是首个开发预览版本。Excel 样板、DXF 示例及便携测试已验证，但 VBA 编译和 Windows AutoCAD COM 实机出图还需验收。请先用示例或备份文件测试，不要直接用于正式工程。
+> v0.2 两份宏工作簿已包含完整 VBA 和九个操作按钮，已通过文件结构、源码与按钮绑定等测试。尚未在 Windows Excel/AutoCAD 实机完成编译及出图验收。请先使用备份副本；工作簿未签名，遵循单位宏安全策略。
 
 ---
+
+## 马上使用：下载 → 打开 → 填表 → 点击
+
+| 版本 | 用途 |
+|---|---|
+| [实务版 Excel 直接下载](https://github.com/lamkan0210/cad-layout-manager/raw/refs/heads/main/workbooks/CAD-Layout-Manager-%E5%AE%9E%E5%8A%A1%E7%89%88.xlsm) | 空白项目台账，复制到自己的项目目录，填入真实 DWG 的备份副本。 |
+| [演示版及示例完整项目](https://github.com/lamkan0210/cad-layout-manager/archive/refs/heads/main.zip) | 带两行虚构示例。下载整个项目后将 samples/demo.dxf 在 AutoCAD 中另存为 demo.dwg。 |
+
+**不再需要手动导入 VBA，也不需要每次使用 AI Agent。**
+
+1. 在 Windows 启动 AutoCAD，打开实务版 Excel（按单位安全策略审查并允许运行宏）。
+2. 点击 **选择图纸**，指定 DWG 备份副本；点击 **打开图纸**。
+3. 在 **Config** 一次填写项目、版次、日期等共用字段，在 **Sheets** 填图纸清单；已有布局可点 **读取 CAD**。
+4. 勾选需要处理的记录，点 **执行预检**，再点 **创建布局 / 更新图框 / 分张 PDF**，核对后保存。
+
+工具栏：选择图纸 · 打开图纸 · 读取 CAD · 全选 · 取消全选 · 执行预检 · 创建布局 · 更新图框 · 分张 PDF
+
+主流程不要求 Python，不会自动保存图纸。合并 PDF 通过可选脚本完成。
+
 
 ## 01 · 为什么开发这个工具？
 
@@ -24,7 +43,7 @@
 |---|---|
 | 每张图纸单独创建布局、插入图框 | 从 Excel 清单按选定行批量创建 |
 | 项目名称或版本更新后逐图修改 | 在台账统一修改，再更新对应图框 |
-| Excel 图纸清单和 DWG 信息对不上 | 从已打开的 DWG 读取布局及可映射属性进行复核 |
+| Excel 图纸清单和 DWG 信息对不上 | 从明确选中的已打开 DWG 读取布局和可映射属性进行复核 |
 | 不同 DWG、不同纸型逐张打印 | 依据已配置的布局批量输出 PDF |
 | 担心批处理误修改正式图纸 | 执行前预检、备份，执行后查看日志并人工保存 |
 
@@ -52,12 +71,12 @@ flowchart LR
 | Y | A-01 | 一层平面图 | 1:100 | A3 | demo.dwg |
 | Y | A-02 | 第二示例视图 | 1:100 | A4 | demo.dwg |
 
-1. 在 Excel 台账录入项目和图纸信息，勾选需要处理的记录。
+1. 在 Config 设置共用项目字段，并在 Sheets 录入图纸清单，选择 Y。
 2. 先运行预检，检查文件、图号、布局名、比例与模型范围。
 3. 通过后执行布局创建或图框属性更新。
 4. 在 AutoCAD 中核对结果、保存，并按需输出 PDF。
 
-[查看 Excel 图纸台账](CAD图纸台账.xlsx) · [下载虚构 DXF 测试图纸](samples/demo.dxf)
+[获取带按钮的实务版 Excel](workbooks/CAD-Layout-Manager-实务版.xlsm) · [下载虚构 DXF 测试图纸](samples/demo.dxf)
 
 以上流程为功能设计及测试路径，目前尚未录制 Windows 实机出图演示。
 
@@ -66,11 +85,11 @@ flowchart LR
 | 功能 | 说明 |
 |---|---|
 | **批量生成布局** | 支持 A1–A4 横向图框和可编辑属性，按台账指定 DWG 与布局名 |
-| **统一图框属性** | 项目名、图号、图名、比例、纸型、版本、日期、设计人等字段可按标签映射更新 |
+| **统一图框属性** | 公共字段一次填写；单图字段可单独覆盖，按标签映射更新；空白选填字段不清除原值 |
 | **半自动视口** | 填写模型空间矩形坐标和比例，创建并锁定视口；模型单位为毫米 |
 | **自定义图框** | 使用目标 DWG 中已有的企业图框块，自定义图号、图名等属性标签映射 |
-| **多 DWG 管理** | 每行独立指定文件路径，支持同一工作簿管理多个已打开的 DWG |
-| **反向读取** | 将已打开 DWG 的布局及可读取属性追加至 Excel，新增记录默认不选中 |
+| **多 DWG 管理** | 可设置一个默认 DWG 或每行指定路径，点击按钮打开明确选定的文件 |
+| **反向读取** | 将指定的已打开 DWG 布局及可读取属性追加至 Excel，新增记录默认不选中 |
 | **PDF 批量出图** | 按 CAD 已配置的布局分别输出 PDF；通过可选工具按指定顺序合并 |
 | **安全与日志** | 预检失败时阻止整批开始；写入前备份、按行记录结果，不自动保存 DWG |
 
@@ -99,15 +118,14 @@ flowchart LR
 
 注意：macOS 原生 AutoCAD、网页版 Excel、Linux/WSL 不能直接使用此 Windows COM 自动化方案。
 
-### 快速入门
+### 按实际任务操作
 
-1. 从仓库下载项目，使用 AutoCAD 打开 `samples/demo.dxf`，另存为 `samples/demo.dwg` 后保持打开。
-2. 将中文版 Excel 台账另存为 `.xlsm`，审核并按企业安全要求导入 VBA 模块 `src/CadLayoutManager.bas`。
-3. 编译 VBA，执行 `InstallButtons`，或通过 Alt+F8 使用宏入口。
-4. 在 Sheets 中选择测试行，运行预检，再执行创建。
-5. 验证 CAD 图框、视口与 PDF 后，由人工保存。
+- **已有图纸：**先读取指定 DWG 的现有布局及可映射属性，检查缺失值，改动所需字段，再预检并更新。
+- **新图纸：**录入图号、图名、比例、纸型和布局名；如需视口，填写模型空间矩形坐标，预检后创建布局。
+- **批量出图：**先由 CAD 检查布局与打印媒体，再选择需要的图纸并分张输出 PDF。
+- **同一项目持续使用：**保存项目自己的实务版工作簿；以后只需改台账、点按钮。
 
-完整步骤、配置、打印设备设置以及故障恢复请见 [用户操作指南](docs/USER-GUIDE.md)。
+完整步骤和故障恢复见 [使用指南](docs/USER-GUIDE.md)，首次使用需要 AI 帮助时可参考 [通用 AI Agent 操作约定](AGENTS.md)。
 
 ## 06 · 安全与使用边界
 
@@ -121,7 +139,8 @@ flowchart LR
 
 ```text
 cad-layout-manager/
-├── CAD图纸台账.xlsx           # 中文 Excel 操作模板
+├── workbooks/                 # 预装宏的实务版和演示版 .xlsm
+├── CAD图纸台账.xlsx           # 旧版无宏开发模板（兼容保留）
 ├── src/
 │   └── CadLayoutManager.bas    # 核心 VBA 模块
 ├── tools/                     # 模板生成、xlsm 构建及 PDF 合并辅助工具
@@ -136,7 +155,9 @@ cad-layout-manager/
 
 ## 08 · 开发状态与路线图
 
-当前版本已通过 5 项便携测试及 [GitHub Actions 首次检查](https://github.com/lamkan0210/cad-layout-manager/actions/runs/52052591460)。这些测试不等于 AutoCAD 实机出图验收。
+v0.2 已通过 10 项本地便携测试（包括两份工作簿的 OOXML/VBA 结构、宏源码独立提取、9 个按钮绑定及旧版回归）。[实机验收清单](docs/ACCEPTANCE.md) 独立列出下一阶段必须验证的 Excel 与 AutoCAD 操作。不将文件检查视为真实出图成功。
+
+打包由 [XlsxWriter](https://github.com/jmcnamara/XlsxWriter) 与 [pyOpenVBA](https://github.com/WilliamSmithEdward/pyOpenVBA) 完成；核心 VBA 源码可审查。
 
 **下一阶段：**Windows VBA 编译 → 真实布局与视口 → 图框映射和 PDF 输出 → 错误与备份恢复 → 发布首个稳定版。
 
