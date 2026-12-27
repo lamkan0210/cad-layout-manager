@@ -1,0 +1,10 @@
+*.xlsm
+*.dwg
+*.bak
+*.dwl
+*.dwl2
+*.log
+__pycache__/
+.pytest_cache/
+output/
+backup/
