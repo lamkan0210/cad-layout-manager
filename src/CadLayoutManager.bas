@@ -10,6 +10,17 @@ Private Const FIRST_ROW As Long = 5
 Private Const MAX_ROWS As Long = 10000
 Private Const B_MARK As String = "CLM_TITLE"
 Private Const acLayout As Long = 5
+Private Const acWindow As Long = 4
+Private Const acVpCustomScale As Long = 1
+Private Const COL_MODE As Long = 20
+Private Const COL_SETUP As Long = 21
+Private Const COL_OLD As Long = 28
+Private Const COL_FRAME As Long = 29
+Private Const COL_FRAME_MODE As Long = 30
+Private Const COL_ORDER As Long = 31
+Private Const COL_VIEWPORT As Long = 32
+Private Const MAX_COLUMNS As Long = 78
+Private reloadDir As String
 Private Const acMillimeters As Long = 1
 Private Const ac0degrees As Long = 0
 
@@ -178,14 +189,74 @@ Private Function ScaleDenom(ByVal s As String) As Double
     ScaleDenom = CDbl(a(1))
 End Function
 
-Private Sub PaperSize(ByVal paper As String, ByRef w As Double, ByRef h As Double)
-    Select Case UCase$(paper)
-    Case "A1": w = 841: h = 594
-    Case "A2": w = 594: h = 420
-    Case "A3": w = 420: h = 297
-    Case "A4": w = 297: h = 210
-    Case Else: Err.Raise 5, , "Paper must be A1, A2, A3 or A4"
+Private Function PaperRow(ByVal paper As String) As Long
+    Dim cfg As Worksheet, r As Long, last As Long
+    Set cfg = WS(CONFIG_NAME)
+    last = cfg.Cells(cfg.Rows.Count, 7).End(xlUp).Row
+    If last > 103 Then Err.Raise 5, , "Paper table limited to rows 4-103"
+    For r = 4 To last
+        If StrComp(T(cfg.Cells(r, 7).Value2), paper, vbTextCompare) = 0 Then
+            If PaperRow > 0 Then Err.Raise 5, , "Duplicate paper code"
+            PaperRow = r
+        End If
+    Next
+End Function
+
+Private Function PaperSetting(ByVal key As String, ByVal paper As String, Optional ByVal fallback As String = "") As String
+    Dim r As Long, c As Long, value As String
+    r = PaperRow(paper)
+    Select Case key
+    Case "BLOCK": c = 10
+    Case "TEMPLATE": c = 11
+    Case "MEDIA": c = 12
+    Case "PAGE": c = 13
     End Select
+    If r > 0 And c > 0 Then value = T(WS(CONFIG_NAME).Cells(r, c).Value2)
+    If Len(value) = 0 Then value = Config(key & "_" & UCase$(paper), fallback)
+    PaperSetting = value
+End Function
+
+Private Function PaperCodes() As Collection
+    Dim cfg As Worksheet, r As Long, code As String, result As New Collection, seen As Object
+    Set cfg = WS(CONFIG_NAME)
+    Set seen = CreateObject("Scripting.Dictionary"): seen.CompareMode = vbTextCompare
+    For r = 4 To 103
+        code = UCase$(T(cfg.Cells(r, 7).Value2))
+        If Len(code) > 0 Then
+            If seen.Exists(code) Then Err.Raise 5, , "Duplicate paper code"
+            seen.Add code, True
+            result.Add code
+        End If
+    Next
+    If result.Count = 0 Then
+        result.Add "A1": result.Add "A2": result.Add "A3": result.Add "A4"
+    End If
+    Set PaperCodes = result
+End Function
+
+Private Sub PaperSize(ByVal paper As String, ByRef w As Double, ByRef h As Double)
+    Dim r As Long, cfg As Worksheet, i As Long, ch As String
+    paper = UCase$(paper)
+    If Len(paper) = 0 Or Len(paper) > 20 Then Err.Raise 5, , "Invalid paper code"
+    For i = 1 To Len(paper)
+        ch = Mid$(paper, i, 1)
+        If Not (ch >= "A" And ch <= "Z") And Not (ch >= "0" And ch <= "9") And ch <> "_" And ch <> "-" Then Err.Raise 5, , "Use ASCII paper codes"
+    Next
+    r = PaperRow(paper)
+    If r > 0 Then
+        Set cfg = WS(CONFIG_NAME)
+        w = NumberVal(cfg.Cells(r, 8).Value2, "paper width")
+        h = NumberVal(cfg.Cells(r, 9).Value2, "paper height")
+    Else
+        Select Case paper
+        Case "A1": w = 841: h = 594
+        Case "A2": w = 594: h = 420
+        Case "A3": w = 420: h = 297
+        Case "A4": w = 297: h = 210
+        Case Else: Err.Raise 5, , "Paper must be A1-A4 or configured in Config G:M"
+        End Select
+    End If
+    If w < 210 Or h < 100 Or w < h Or w > 10000 Or h > 10000 Then Err.Raise 5, , "Use valid landscape millimetre dimensions"
 End Sub
 
 Private Function Pt(ByVal x As Double, ByVal y As Double, Optional ByVal z As Double = 0) As Variant
@@ -195,6 +266,16 @@ Private Function Pt(ByVal x As Double, ByVal y As Double, Optional ByVal z As Do
 End Function
 
 Private Function TagVal(ByVal s As Worksheet, ByVal r As Long, ByVal tag As String) As String
+    Dim c As Long, address As String
+    If Left$(tag, 4) = "COL:" Then
+        c = ExtraColumn(tag)
+        TagVal = T(s.Cells(r, c).Value2)
+        Exit Function
+    ElseIf Left$(tag, 5) = "CELL:" Then
+        address = CommonAddress(tag)
+        TagVal = T(WS(CONFIG_NAME).Range(address).Value2)
+        Exit Function
+    End If
     Select Case UCase$(tag)
     Case "PROJECT": TagVal = CommonValue(s.Cells(r, 9).Value2, "PROJECT_DEFAULT")
     Case "NUMBER": TagVal = T(s.Cells(r, 3).Value2)
@@ -208,9 +289,41 @@ Private Function TagVal(ByVal s As Worksheet, ByVal r As Long, ByVal tag As Stri
 End Function
 
 Private Function KnownTag(ByVal tag As String) As Boolean
+    If Left$(tag, 4) = "COL:" Then
+        KnownTag = (ExtraColumn(tag) > 0)
+        Exit Function
+    ElseIf Left$(tag, 5) = "CELL:" Then
+        KnownTag = (Len(CommonAddress(tag)) > 0)
+        Exit Function
+    End If
     Select Case UCase$(tag)
     Case "PROJECT", "NUMBER", "TITLE", "SCALE", "PAPER", "REV", "DATE", "DESIGNER": KnownTag = True
     End Select
+End Function
+
+Private Function ExtraColumn(ByVal field As String) As Long
+    Dim letters As String, i As Long, ch As String, col As Long
+    letters = Mid$(field, 5)
+    If Len(letters) < 1 Or Len(letters) > 2 Then Err.Raise 5, , "Invalid custom column"
+    For i = 1 To Len(letters)
+        ch = Mid$(letters, i, 1)
+        If ch < "A" Or ch > "Z" Then Err.Raise 5, , "Invalid custom column"
+        col = col * 26 + Asc(ch) - Asc("A") + 1
+    Next
+    If (col < 22 Or col > 27) And (col < 33 Or col > MAX_COLUMNS) Then Err.Raise 5, , "Custom columns: V-AA or AG-BZ"
+    ExtraColumn = col
+End Function
+
+Private Function CommonAddress(ByVal field As String) As String
+    Dim a As String, tail As String, i As Long
+    a = Mid$(field, 6)
+    tail = Mid$(a, 2)
+    If Left$(a, 1) <> "B" Or Len(tail) = 0 Or Len(tail) > 5 Then Err.Raise 5, , "Common attribute must use CELL:B40 through CELL:B10000"
+    For i = 1 To Len(tail)
+        If Mid$(tail, i, 1) < "0" Or Mid$(tail, i, 1) > "9" Then Err.Raise 5, , "Invalid common cell"
+    Next
+    If CLng(tail) < 40 Or CLng(tail) > MAX_ROWS Then Err.Raise 5, , "Common attribute must use CELL:B40 through CELL:B10000"
+    CommonAddress = "B" & CStr(CLng(tail))
 End Function
 
 Private Function TagMap(ByVal actual As String) As String
@@ -231,7 +344,10 @@ End Function
 Private Function AttrDict(ByVal b As Object) As Object
     Dim d As Object, a As Variant, x As Variant, key As String
     Set d = CreateObject("Scripting.Dictionary"): d.CompareMode = vbTextCompare
-    If Not b.HasAttributes Then Err.Raise 5, , "Title block contains no editable attributes"
+    If Not b.HasAttributes Then
+        Set AttrDict = d
+        Exit Function
+    End If
     a = b.GetAttributes
     For Each x In a
         key = TagMap(x.TagString)
@@ -240,13 +356,13 @@ Private Function AttrDict(ByVal b As Object) As Object
             d.Add key, x
         End If
     Next
-    If Not d.Exists("NUMBER") Or Not d.Exists("TITLE") Then Err.Raise 5, , "NUMBER and TITLE required (check Config tag map)"
     Set AttrDict = d
 End Function
 
 Private Sub ApplyAttrs(ByVal b As Object, ByVal s As Worksheet, ByVal r As Long, Optional ByVal updating As Boolean = False)
     Dim d As Object, k As Variant, a As Object, value As String
     Set d = AttrDict(b)
+    If updating And d.Count = 0 Then Err.Raise 5, , "No mapped editable attributes; check Config"
     For Each k In d.Keys
         Set a = d(k)
         value = TagVal(s, r, CStr(k))
@@ -255,12 +371,18 @@ Private Sub ApplyAttrs(ByVal b As Object, ByVal s As Worksheet, ByVal r As Long,
             a.TextString = ""
             a.Update
         ElseIf Not updating Or Len(value) > 0 Then
-            a.TextString = value
+            If Len(value) > 0 Or KnownBuiltin(CStr(k)) Then a.TextString = value
             a.Update
         End If
     Next
     b.Update
 End Sub
+
+Private Function KnownBuiltin(ByVal tag As String) As Boolean
+    Select Case tag
+    Case "PROJECT", "NUMBER", "TITLE", "SCALE", "PAPER", "REV", "DATE", "DESIGNER": KnownBuiltin = True
+    End Select
+End Function
 
 Private Sub AddLine(ByVal b As Object, ByVal x1 As Double, ByVal y1 As Double, ByVal x2 As Double, ByVal y2 As Double)
     Dim e As Object
@@ -306,19 +428,48 @@ Private Function BuiltinBlock(ByVal doc As Object, ByVal paper As String) As Str
 End Function
 
 Private Function BlockForPaper(ByVal paper As String) As String
-    BlockForPaper = Config("BLOCK_" & UCase$(paper), B_MARK & "_" & UCase$(paper))
+    BlockForPaper = PaperSetting("BLOCK", paper, B_MARK & "_" & UCase$(paper))
 End Function
 
-Private Sub AddViewport(ByVal doc As Object, ByVal l As Object, ByVal s As Worksheet, ByVal r As Long, ByVal w As Double, ByVal h As Double)
+Private Function FrameFactor(ByVal s As Worksheet, ByVal r As Long) As Double
+    Dim mode As String
+    mode = UCase$(T(s.Cells(r, COL_MODE).Value2))
+    If Len(mode) = 0 Then mode = UCase$(Config("PRINT_MODE", "PAPER"))
+    Select Case mode
+    Case "", "PAPER": FrameFactor = 1#
+    Case "SCALED"
+        If UCase$(T(s.Cells(r, 5).Value2)) = "N.S." Then
+            FrameFactor = 1#
+        Else
+            FrameFactor = ScaleDenom(T(s.Cells(r, 5).Value2))
+        End If
+    Case Else: Err.Raise 5, , "Mode must be PAPER or SCALED"
+    End Select
+End Function
+
+Private Function ViewDenom(ByVal s As Worksheet, ByVal r As Long, ByVal w As Double, ByVal h As Double) As Double
+    Dim width As Double, height As Double
+    If UCase$(T(s.Cells(r, 5).Value2)) <> "N.S." Then
+        ViewDenom = ScaleDenom(T(s.Cells(r, 5).Value2))
+        Exit Function
+    End If
+    width = NumberVal(s.Cells(r, 15).Value2, "X2") - NumberVal(s.Cells(r, 13).Value2, "X1")
+    height = NumberVal(s.Cells(r, 16).Value2, "Y2") - NumberVal(s.Cells(r, 14).Value2, "Y1")
+    If width <= 0 Or height <= 0 Then Err.Raise 5, , "Invalid rectangle"
+    ViewDenom = Application.Max(width / (w - 24), height / (h - 64)) * 1.05
+End Function
+
+Private Function AddViewport(ByVal doc As Object, ByVal l As Object, ByVal s As Worksheet, ByVal r As Long, ByVal w As Double, ByVal h As Double) As Object
     Dim x1 As Double, y1 As Double, x2 As Double, y2 As Double, den As Double
-    Dim vp As Object, mx As Double, my As Double, mw As Double, mh As Double
+    Dim vp As Object, mx As Double, my As Double, mw As Double, mh As Double, factor As Double, n As Long, msg As String
     ' Optional rectangle in model-space millimetres, supplied in columns M:P.
-    If Len(T(s.Cells(r, 13).Value2)) = 0 And Len(T(s.Cells(r, 14).Value2)) = 0 And Len(T(s.Cells(r, 15).Value2)) = 0 And Len(T(s.Cells(r, 16).Value2)) = 0 Then Exit Sub
+    If Len(T(s.Cells(r, 13).Value2)) = 0 And Len(T(s.Cells(r, 14).Value2)) = 0 And Len(T(s.Cells(r, 15).Value2)) = 0 And Len(T(s.Cells(r, 16).Value2)) = 0 Then Exit Function
     x1 = NumberVal(s.Cells(r, 13).Value2, "X1")
     y1 = NumberVal(s.Cells(r, 14).Value2, "Y1")
     x2 = NumberVal(s.Cells(r, 15).Value2, "X2")
     y2 = NumberVal(s.Cells(r, 16).Value2, "Y2")
-    den = ScaleDenom(T(s.Cells(r, 5).Value2))
+    den = ViewDenom(s, r, w, h)
+    factor = FrameFactor(s, r)
     mw = w - 24: mh = h - 64
     If x2 <= x1 Or y2 <= y1 Then Err.Raise 5, , "Rectangle must have X2>X1, Y2>Y1"
     If (x2 - x1) / den > mw Or (y2 - y1) / den > mh Then Err.Raise 5, , "Model rectangle does not fit selected paper/scale"
@@ -326,22 +477,46 @@ Private Sub AddViewport(ByVal doc As Object, ByVal l As Object, ByVal s As Works
     Set doc.ActiveLayout = l
     doc.ActiveSpace = 0
     doc.MSpace = False
-    Set vp = doc.PaperSpace.AddPViewport(Pt(w / 2, (h + 40) / 2), mw, mh)
+    On Error GoTo vpFailed
+    Set vp = doc.PaperSpace.AddPViewport(Pt(w * factor / 2, (h + 40) * factor / 2), mw * factor, mh * factor)
     vp.Display True
     ' ZoomCenter operates through active model-space viewport; height in model units.
     doc.MSpace = True
     Set doc.ActivePViewport = vp
     doc.Application.ZoomCenter Pt(mx, my), mh * den
     doc.MSpace = False
-    vp.CustomScale = 1# / den
+    vp.StandardScale = acVpCustomScale
+    vp.CustomScale = factor / den
     vp.DisplayLocked = True
-End Sub
+    Set AddViewport = vp
+    Exit Function
+vpFailed:
+    n = Err.Number: msg = Err.Description
+    On Error Resume Next
+    doc.MSpace = False
+    If Not vp Is Nothing Then vp.Delete
+    On Error GoTo 0
+    Err.Raise n, , msg
+End Function
 
-Private Sub ConfigurePdfPage(ByVal l As Object, ByVal paper As String)
+Private Sub ConfigurePdfPage(ByVal doc As Object, ByVal l As Object, ByVal s As Worksheet, ByVal r As Long, ByVal paper As String)
     Dim media As String, devices As Variant, i As Long, w As Double, h As Double, targetW As Double, targetH As Double
-    Dim candidate As String, actual As String, prefer As String
+    Dim candidate As String, actual As String, prefer As String, setup As String, pc As Object, factor As Double, lo(0 To 1) As Double, hi(0 To 1) As Double
     PaperSize paper, targetW, targetH
-    prefer = Config("MEDIA_" & UCase$(paper))
+    setup = T(s.Cells(r, COL_SETUP).Value2)
+    If Len(setup) = 0 Then setup = PaperSetting("PAGE", paper)
+    factor = FrameFactor(s, r)
+    If Len(setup) > 0 Then
+        Set pc = doc.PlotConfigurations.Item(setup)
+        If pc.ModelType Then Err.Raise 5, , "Named setup must be paper space"
+        If pc.PaperUnits <> acMillimeters Or pc.PlotRotation <> ac0degrees Then Err.Raise 5, , "Named setup must use millimetres and unrotated landscape media"
+        pc.GetPaperSize w, h
+        If Abs(w - targetW) > 1 Or Abs(h - targetH) > 1 Then Err.Raise 5, , "Named setup paper size mismatch"
+        l.CopyFrom pc
+        l.RefreshPlotDeviceInfo
+        Exit Sub
+    End If
+    prefer = PaperSetting("MEDIA", paper)
     l.ConfigName = Config("PC3", "AutoCAD PDF (General Documentation).pc3")
     l.RefreshPlotDeviceInfo
     l.PaperUnits = acMillimeters
@@ -364,24 +539,65 @@ Private Sub ConfigurePdfPage(ByVal l As Object, ByVal paper As String)
         l.CanonicalMediaName = actual
     End If
     l.PlotRotation = ac0degrees
-    l.PlotType = acLayout
-    l.UseStandardScale = False
-    l.SetCustomScale 1#, 1#
     If Len(Config("CTB")) > 0 Then l.StyleSheet = Config("CTB")
+    l.UseStandardScale = False
+    If factor = 1# Then
+        l.PlotType = acLayout
+        l.CenterPlot = False
+        l.SetCustomScale 1#, 1#
+    Else
+        hi(0) = targetW * factor: hi(1) = targetH * factor
+        l.SetWindowToPlot lo, hi
+        l.PlotType = acWindow
+        l.CenterPlot = True
+        l.SetCustomScale 1#, factor
+    End If
 End Sub
 
+Private Function FrameSource(ByVal doc As Object, ByVal s As Worksheet, ByVal r As Long, ByVal paper As String) As String
+    Dim nm As String, path As String, b As Object
+    nm = RequestedFrame(s, r)
+    If UCase$(nm) = "NONE" Then Exit Function
+    path = PaperSetting("TEMPLATE", paper)
+    If Len(path) > 0 Then
+        FrameSource = StagedFrameSource(doc, paper)
+        Exit Function
+    End If
+    If StrComp(nm, B_MARK & "_" & paper, vbTextCompare) = 0 Then
+        FrameSource = BuiltinBlock(doc, paper)
+        Exit Function
+    End If
+    On Error Resume Next
+    Set b = doc.Blocks.Item(nm)
+    On Error GoTo 0
+    If b Is Nothing Then Err.Raise 5, , "Missing title block: " & nm
+    FrameSource = nm
+End Function
+
+Private Function StagedFrameSource(ByVal doc As Object, ByVal paper As String) As String
+    Dim f As Object, base As String, dest As String, source As String, existing As Object
+    If Len(reloadDir) = 0 Then Err.Raise 5, , "Missing frame staging directory"
+    Set f = FS()
+    source = ResolvePath(PaperSetting("TEMPLATE", paper))
+    base = "CLM_R_" & paper & "_" & f.GetFileName(reloadDir)
+    dest = JoinPath(reloadDir, base & ".dwg")
+    If Not f.FileExists(dest) Then f.CopyFile source, dest, False
+    On Error Resume Next
+    Set existing = doc.Blocks.Item(base)
+    On Error GoTo 0
+    If existing Is Nothing Then StagedFrameSource = dest Else StagedFrameSource = base
+End Function
+
 Private Sub MakeLayout(ByVal doc As Object, ByVal s As Worksheet, ByVal r As Long)
-    Dim l As Object, block As Object, bp As Object, ent As Object
+    Dim l As Object, block As Object, ent As Object, factor As Double, viewport As Object
     Dim name As String, paper As String, blockName As String, w As Double, h As Double, oldLayout As Object
     Dim errNo As Long, errText As String
     name = T(s.Cells(r, 7).Value2): paper = UCase$(T(s.Cells(r, 6).Value2))
     Set l = FindLayout(doc, name)
     If Not l Is Nothing Then Err.Raise 5, , "Layout already exists; use Update, not Create"
     PaperSize paper, w, h
-    blockName = BlockForPaper(paper)
-    If StrComp(blockName, B_MARK & "_" & paper, vbTextCompare) = 0 Then blockName = BuiltinBlock(doc, paper)
-    ' Custom title block must already exist in the drawing as a block definition.
-    Set bp = doc.Blocks.Item(blockName)
+    blockName = FrameSource(doc, s, r, paper)
+    factor = FrameFactor(s, r)
     Set oldLayout = doc.ActiveLayout
     On Error GoTo rollback
     Set l = doc.Layouts.Add(name)
@@ -398,11 +614,16 @@ Private Sub MakeLayout(ByVal doc As Object, ByVal s As Worksheet, ByVal r As Lon
             On Error GoTo rollback
         End If
     Next
-    Set block = l.Block.InsertBlock(Pt(0, 0), blockName, 1#, 1#, 1#, 0#)
-    ApplyAttrs block, s, r
-    ConfigurePdfPage l, paper
-    AddViewport doc, l, s, r, w, h
+    If Len(blockName) > 0 Then
+        Set block = l.Block.InsertBlock(Pt(0, 0), blockName, factor, factor, factor, 0#)
+        ApplyAttrs block, s, r
+        SetFrameLayer doc, block
+    End If
+    ConfigurePdfPage doc, l, s, r, paper
+    Set viewport = AddViewport(doc, l, s, r, w, h)
     doc.Regen 1
+    If Not block Is Nothing Then s.Cells(r, COL_FRAME).Value2 = block.Name
+    If Not viewport Is Nothing Then s.Cells(r, COL_VIEWPORT).Value2 = viewport.Handle
     Exit Sub
 rollback:
     errNo = Err.Number: errText = Err.Description
@@ -413,6 +634,16 @@ rollback:
     On Error GoTo 0
     Err.Raise errNo, , errText
 End Sub
+
+Private Function PdfStem(ByVal s As Worksheet, ByVal r As Long) As String
+    Dim pattern As String
+    pattern = Config("PDF_PATTERN", "{NUMBER}")
+    pattern = Replace(pattern, "{NUMBER}", T(s.Cells(r, 3).Value2))
+    pattern = Replace(pattern, "{TITLE}", T(s.Cells(r, 4).Value2))
+    pattern = Replace(pattern, "{LAYOUT}", T(s.Cells(r, 7).Value2))
+    If InStr(pattern, "{") > 0 Or InStr(pattern, "}") > 0 Or Not SafeName(pattern) Then Err.Raise 5, , "Invalid PDF_PATTERN result"
+    PdfStem = pattern
+End Function
 
 Private Function OutputFolder() As String
     Dim f As Object, p As String
@@ -439,7 +670,7 @@ Private Sub PrintLayout(ByVal doc As Object, ByVal l As Object, ByVal paper As S
     On Error GoTo cleanup
     Set doc.ActiveLayout = l
     ' Use checked, preconfigured layout. Export does not change paper settings or save.
-    If l.ConfigName <> Config("PC3", "AutoCAD PDF (General Documentation).pc3") Then Err.Raise 5, , "Layout does not use configured PDF device; configure it before export"
+    If StrComp(l.ConfigName, Config("PC3", "AutoCAD PDF (General Documentation).pc3"), vbTextCompare) <> 0 Then Err.Raise 5, , "Layout does not use configured PDF device; configure it before export"
     doc.SetVariable "BACKGROUNDPLOT", 0
     ok = doc.Plot.PlotToFile(file)
     If Not ok Or Not ExistsFile(file) Then Err.Raise 5, , "Plot did not produce a PDF"
@@ -474,35 +705,57 @@ Private Sub RowStatus(ByVal s As Worksheet, ByVal r As Long, ByVal action As Str
 End Sub
 
 Private Function LastRow(ByVal s As Worksheet) As Long
-    LastRow = s.Cells(s.Rows.Count, 3).End(xlUp).Row
-    If s.Cells(s.Rows.Count, 1).End(xlUp).Row > LastRow Then LastRow = s.Cells(s.Rows.Count, 1).End(xlUp).Row
+    Dim c As Long, n As Long
+    LastRow = FIRST_ROW - 1
+    For c = 1 To MAX_COLUMNS
+        n = s.Cells(s.Rows.Count, c).End(xlUp).Row
+        If n > LastRow Then LastRow = n
+    Next
     If LastRow > MAX_ROWS Then Err.Raise 5, , "Too many rows (limit 10000)"
 End Function
 
-Private Function ValidateRow(ByVal s As Worksheet, ByVal r As Long) As String
-    Dim p As String, n As String, w As Double, h As Double, den As Double
-    Dim x1 As Double, y1 As Double, x2 As Double, y2 As Double
+Private Function ValidateRow(ByVal s As Worksheet, ByVal r As Long, ByVal action As String) As String
+    Dim p As String, n As String, w As Double, h As Double, den As Double, factor As Double, frame As String
+    Dim x1 As Double, y1 As Double, x2 As Double, y2 As Double, number As String, title As String, scale As String
     p = RowDwg(s, r)
     If Len(p) = 0 Or LCase$(Right$(p, 4)) <> ".dwg" Then Err.Raise 5, , "Provide a DWG path"
     If Not ExistsFile(p) Then Err.Raise 5, , "DWG not found: " & p
-    If Not SafeName(T(s.Cells(r, 3).Value2)) Or T(s.Cells(r, 3).Value2) = "!CLEAR" Then Err.Raise 5, , "Invalid sheet number"
-    If Len(T(s.Cells(r, 4).Value2)) = 0 Or T(s.Cells(r, 4).Value2) = "!CLEAR" Then Err.Raise 5, , "Title required"
-    den = ScaleDenom(T(s.Cells(r, 5).Value2))
-    PaperSize T(s.Cells(r, 6).Value2), w, h
     n = T(s.Cells(r, 7).Value2)
     If Not SafeName(n) Or UCase$(n) = "MODEL" Then Err.Raise 5, , "Invalid layout name"
+    ValidateRow = p & "|" & n
+    Select Case action
+    Case "DELETE", "SORT", "RENAME", "PUBLISH": Exit Function
+    Case "PDF"
+        n = PdfStem(s, r)
+        Exit Function
+    End Select
+    number = T(s.Cells(r, 3).Value2)
+    title = T(s.Cells(r, 4).Value2)
+    scale = T(s.Cells(r, 5).Value2)
+    If action = "CREATE" Or action = "PREVIEW" Then
+        If Not SafeName(number) Or number = "!CLEAR" Then Err.Raise 5, , "Invalid sheet number"
+        If Len(title) = 0 Or title = "!CLEAR" Then Err.Raise 5, , "Title required"
+        If Len(scale) = 0 Then Err.Raise 5, , "Scale required (N.S. permitted)"
+    End If
+    If Len(number) > 0 And (Not SafeName(number) Or number = "!CLEAR") Then Err.Raise 5, , "Invalid sheet number"
+    If title = "!CLEAR" Then Err.Raise 5, , "Title cannot be cleared"
+    If Len(scale) > 0 And UCase$(scale) <> "N.S." Then den = ScaleDenom(scale)
+    factor = FrameFactor(s, r)
+    frame = RequestedFrame(s, r)
+    PaperSize T(s.Cells(r, 6).Value2), w, h
+    If action <> "CREATE" And action <> "PREVIEW" And action <> "VIEWPORT" Then Exit Function
     If Len(T(s.Cells(r, 13).Value2) & T(s.Cells(r, 14).Value2) & T(s.Cells(r, 15).Value2) & T(s.Cells(r, 16).Value2)) > 0 Then
         x1 = NumberVal(s.Cells(r, 13).Value2, "X1"): y1 = NumberVal(s.Cells(r, 14).Value2, "Y1")
         x2 = NumberVal(s.Cells(r, 15).Value2, "X2"): y2 = NumberVal(s.Cells(r, 16).Value2, "Y2")
         If x2 <= x1 Or y2 <= y1 Then Err.Raise 5, , "Invalid model rectangle"
+        den = ViewDenom(s, r, w, h)
         If (x2 - x1) / den > w - 24 Or (y2 - y1) / den > h - 64 Then Err.Raise 5, , "Model rectangle exceeds view area"
     End If
-    ValidateRow = p & "|" & n
 End Function
 
-Private Function CheckRow(ByVal s As Worksheet, ByVal r As Long, ByRef key As String, ByRef detail As String) As Boolean
+Private Function CheckRow(ByVal s As Worksheet, ByVal r As Long, ByVal action As String, ByRef key As String, ByRef detail As String) As Boolean
     On Error GoTo bad
-    key = ValidateRow(s, r): CheckRow = True
+    key = ValidateRow(s, r, action): CheckRow = True
     Exit Function
 bad:
     detail = Err.Description
@@ -527,7 +780,7 @@ Private Sub ApplyOne(ByVal s As Worksheet, ByVal r As Long, ByVal action As Stri
     Set doc = GetOpenDoc(app, p)
     doc.Activate
     Set l = FindLayout(doc, name)
-    If action = "CREATE" Or action = "UPDATE" Then
+    If IsCadWrite(action) Then
         If doc.ReadOnly Then Err.Raise 5, , "DWG is read-only"
         If Not backed.Exists(p) Then
             BackupDoc doc, p
@@ -540,14 +793,51 @@ Private Sub ApplyOne(ByVal s As Worksheet, ByVal r As Long, ByVal action As Stri
         MakeLayout doc, s, r
     Case "UPDATE"
         If l Is Nothing Then Err.Raise 5, , "Layout does not exist; use Create"
-        blockName = BlockForPaper(T(s.Cells(r, 6).Value2))
-        Set b = MarkBlock(l, blockName)
-        If b Is Nothing Then Err.Raise 5, , "Matching title block not found"
-        ApplyAttrs b, s, r, True
+        Set b = RowFrame(l, s, r)
+        If b Is Nothing Then
+            If UCase$(RequestedFrame(s, r)) <> "NONE" Then Err.Raise 5, , "Matching title block not found"
+        Else
+            ApplyAttrs b, s, r, True
+            SetFrameLayer doc, b
+            doc.Regen 1
+        End If
+    Case "DELETE"
+        If l Is Nothing Then Err.Raise 5, , "Layout not found"
+        If doc.Layouts.Count < 3 Then Err.Raise 5, , "At least one paper tab must remain"
+        Dim other As Object
+        If StrComp(doc.ActiveLayout.Name, l.Name, vbTextCompare) = 0 Then
+            For Each other In doc.Layouts
+                If StrComp(other.Name, l.Name, vbTextCompare) <> 0 Then
+                    Set doc.ActiveLayout = other
+                    Exit For
+                End If
+            Next
+        End If
+        l.Delete
+        s.Cells(r, COL_FRAME).ClearContents
+        s.Cells(r, COL_VIEWPORT).ClearContents
+        s.Cells(r, 1).Value2 = "N"
+    Case "RELOAD"
+        ReplaceFrame doc, l, s, r
+    Case "VIEWPORT"
+        ReplaceViewport doc, l, s, r
+    Case "PAGE"
+        If l Is Nothing Then Err.Raise 5, , "Layout not found"
+        ConfigurePdfPage doc, l, s, r, UCase$(T(s.Cells(r, 6).Value2))
         doc.Regen 1
+    Case "RENAME"
+        Dim old As String
+        old = T(s.Cells(r, COL_OLD).Value2)
+        If Not SafeName(old) Or UCase$(old) = "MODEL" Then Err.Raise 5, , "Provide old layout name in AB"
+        If StrComp(old, name, vbTextCompare) = 0 Then Err.Raise 5, , "New name must differ"
+        If Not l Is Nothing Then Err.Raise 5, , "Target layout name already exists"
+        Set l = FindLayout(doc, old)
+        If l Is Nothing Then Err.Raise 5, , "Old layout not found"
+        l.Name = name
+        s.Cells(r, COL_OLD).ClearContents
     Case "PDF"
         If l Is Nothing Then Err.Raise 5, , "Layout not found"
-        file = UniqueFile(JoinPath(OutputFolder(), T(s.Cells(r, 3).Value2) & ".pdf"))
+        file = UniqueFile(JoinPath(OutputFolder(), PdfStem(s, r) & ".pdf"))
         PrintLayout doc, l, T(s.Cells(r, 6).Value2), file
     End Select
     If undoStarted Then doc.EndUndoMark
@@ -576,14 +866,15 @@ Private Sub RunSelected(ByVal action As String)
     For r = FIRST_ROW To last
         If Selected(s.Cells(r, 1).Value2) Then
             count = count + 1: key = "": detail = ""
-            If CheckRow(s, r, key, detail) Then
+            If CheckRow(s, r, action, key, detail) Then
                 marker = T(s.Cells(r, 3).Value2)
-                If keys.Exists(key) Or nums.Exists(marker) Then
+                If keys.Exists(key) Or (Len(marker) > 0 And nums.Exists(marker) And (action = "CREATE" Or action = "PREVIEW")) Then
                     detail = "Duplicate selected drawing number or DWG/layout"
                     bad = bad + 1
                     RowStatus s, r, action, "BLOCKED", detail
                 Else
-                    keys.Add key, r: nums.Add marker, r: valid.Add CStr(r), True
+                    keys.Add key, r: valid.Add CStr(r), True
+                    If Len(marker) > 0 And Not nums.Exists(marker) Then nums.Add marker, r
                     RowStatus s, r, action, "READY", key
                 End If
             Else
@@ -598,16 +889,59 @@ Private Sub RunSelected(ByVal action As String)
         Exit Sub
     End If
     If action = "PREVIEW" Then MsgBox "Preflight passed: " & count & " row(s). No CAD writes.", vbInformation: Exit Sub
-    If MsgBox(action & " " & count & " selected row(s)? Existing DWGs are not automatically saved.", vbQuestion + vbYesNo + vbDefaultButton2) <> vbYes Then Exit Sub
+    Dim warning As String
+    warning = action & " " & count & " selected row(s)? Existing DWGs are not automatically saved."
+    If action = "DELETE" Then warning = "DELETE " & count & " selected layout(s), including their contents? Use drawing copies only. This cannot be undone in Excel."
+    If action = "RELOAD" Then warning = "Replace selected title-block references with staged new DWG definitions? Old definitions and unrelated references remain."
+    If action = "VIEWPORT" Then warning = "Create/replace tool-managed viewports? Other viewports are retained. Review before saving."
+    If MsgBox(warning, vbQuestion + vbYesNo + vbDefaultButton2) <> vbYes Then Exit Sub
     Set app = CadApp()
     ' Resolve every selected document before performing writes.
-    Dim d As Object
+    Dim d As Object, counts As Object, olds As Object, path As String, oldKey As String, f As Object
+    Set counts = CreateObject("Scripting.Dictionary"): counts.CompareMode = vbTextCompare
+    Set olds = CreateObject("Scripting.Dictionary"): olds.CompareMode = vbTextCompare
     For Each k In valid.Keys
-        Set d = GetOpenDoc(app, RowDwg(s, CLng(k)))
-        If action = "CREATE" Or action = "UPDATE" Then
+        r = CLng(k)
+        Set d = GetOpenDoc(app, RowDwg(s, r))
+        If IsCadWrite(action) Then
             If Not d.Saved Or d.ReadOnly Then Err.Raise 5, , "Save all target DWGs and ensure writable before running."
         End If
+        CheckCadAction d, s, CLng(k), action
+        path = RowDwg(s, CLng(k))
+        If action = "DELETE" Then
+            If Not counts.Exists(path) Then counts.Add path, 0
+            counts(path) = CLng(counts(path)) + 1
+            If CLng(counts(path)) >= d.Layouts.Count - 1 Then Err.Raise 5, , "Deletion must leave at least one paper layout per DWG"
+        ElseIf action = "RENAME" Then
+            oldKey = path & "|" & T(s.Cells(CLng(k), COL_OLD).Value2)
+            If olds.Exists(oldKey) Then Err.Raise 5, , "Old layout selected twice"
+            olds.Add oldKey, True
+        End If
     Next
+    If action = "RELOAD" Or action = "CREATE" Then
+        Set f = FS()
+        path = ResolvePath(Config("BACKUP_DIR", "backup"))
+        If Not f.FolderExists(path) Then f.CreateFolder path
+        reloadDir = JobFolder(path, "frames")
+    End If
+    If action = "PUBLISH" Then
+        PublishSelected s, app, valid
+        Exit Sub
+    End If
+    If IsCadWrite(action) Then
+        For Each k In valid.Keys
+            path = RowDwg(s, CLng(k))
+            If Not backed.Exists(path) Then
+                Set d = GetOpenDoc(app, path)
+                BackupDoc d, path
+                backed.Add path, True
+            End If
+        Next
+    End If
+    If action = "SORT" Then
+        SortSelectedTabs s, app, valid, backed
+        Exit Sub
+    End If
     For Each k In valid.Keys
         ApplyOne s, CLng(k), action, app, backed
         If s.Cells(CLng(k), 17).Value2 = "OK" Then
@@ -619,7 +953,11 @@ Private Sub RunSelected(ByVal action As String)
     MsgBox action & ": " & ok & " OK, " & bad & " failed. Review output and log.", vbInformation
     Exit Sub
 fatal:
-    MsgBox Err.Description, vbExclamation
+    detail = Err.Description
+    On Error Resume Next
+    If r >= FIRST_ROW And r <= MAX_ROWS Then RowStatus s, r, action, "BLOCKED", detail
+    On Error GoTo 0
+    MsgBox detail, vbExclamation
 End Sub
 
 Private Sub RunImport()
@@ -627,7 +965,7 @@ Private Sub RunImport()
     On Error GoTo failed
     Dim app As Object, doc As Object, l As Object, s As Worksheet, r As Long
     Dim seen As Object, key As String, x As Long, paper As Variant, b As Object, attrs As Object, k As Variant, a As Object
-    Dim targets As Object
+    Dim targets As Object, tabIndex As Long
     Set app = CadApp()
     Set s = WS(SHEETS_NAME)
     Set targets = SelectedDwgPaths(s)
@@ -645,7 +983,8 @@ Private Sub RunImport()
     r = LastRow(s) + 1: If r < FIRST_ROW Then r = FIRST_ROW
     For Each doc In app.Documents
         If Len(doc.Path) > 0 And targets.Exists(doc.FullName) Then
-            For Each l In doc.Layouts
+            For tabIndex = 1 To doc.Layouts.Count - 1
+                Set l = LayoutAtTab(doc, tabIndex)
                 key = doc.FullName & "|" & l.Name
                 If Not l.ModelType And Not seen.Exists(key) Then
                     If r > MAX_ROWS Then Err.Raise 5, , "Import limit reached"
@@ -654,14 +993,16 @@ Private Sub RunImport()
                     s.Cells(r, 2).Value2 = doc.FullName
                     s.Cells(r, 7).NumberFormat = "@"
                     s.Cells(r, 7).Value2 = l.Name
+                    s.Cells(r, COL_ORDER).Value2 = r - FIRST_ROW + 1
                     s.Cells(r, 17).Value2 = "REVIEW"
                     s.Cells(r, 18).Value2 = "Imported layout; confirm missing values"
-                    For Each paper In Array("A1", "A2", "A3", "A4")
+                    For Each paper In PaperCodes()
                         Set b = Nothing
-                        Set b = MarkBlock(l, BlockForPaper(CStr(paper)))
+                        Set b = ImportedFrame(l, CStr(paper))
                         If Not b Is Nothing Then
                             Set attrs = AttrDict(b)
                             s.Cells(r, 6).Value2 = CStr(paper)
+                            s.Cells(r, COL_FRAME).Value2 = b.Name
                             For Each k In attrs.Keys
                                 Set a = attrs(k)
                                 PutTag s, r, CStr(k), a.TextString
@@ -683,7 +1024,10 @@ End Sub
 
 Private Sub PutTag(ByVal s As Worksheet, ByVal r As Long, ByVal tag As String, ByVal value As String)
     Dim c As Long
-    Select Case tag
+    If Left$(tag, 4) = "COL:" Then
+        c = ExtraColumn(tag)
+    Else
+        Select Case tag
     Case "PROJECT": c = 9
     Case "NUMBER": c = 3
     Case "TITLE": c = 4
@@ -692,7 +1036,8 @@ Private Sub PutTag(ByVal s As Worksheet, ByVal r As Long, ByVal tag As String, B
     Case "REV": c = 10
     Case "DATE": c = 11
     Case "DESIGNER": c = 12
-    End Select
+        End Select
+    End If
     If c > 0 Then s.Cells(r, c).NumberFormat = "@": s.Cells(r, c).Value2 = value
 End Sub
 
@@ -791,7 +1136,7 @@ Public Sub SelectAllRows()
     Dim s As Worksheet, r As Long
     Set s = WS(SHEETS_NAME)
     For r = FIRST_ROW To LastRow(s)
-        If Len(T(s.Cells(r, 3).Value2)) > 0 And Len(T(s.Cells(r, 4).Value2)) > 0 Then s.Cells(r, 1).Value2 = "Y"
+        If Len(T(s.Cells(r, 7).Value2)) > 0 Or (Len(T(s.Cells(r, 3).Value2)) > 0 And Len(T(s.Cells(r, 4).Value2)) > 0) Then s.Cells(r, 1).Value2 = "Y"
     Next
 End Sub
 
@@ -800,5 +1145,799 @@ Public Sub ClearAllRows()
     Set s = WS(SHEETS_NAME)
     For r = FIRST_ROW To LastRow(s)
         If Len(T(s.Cells(r, 1).Value2)) > 0 Then s.Cells(r, 1).Value2 = "N"
+    Next
+End Sub
+
+Public Sub PublishPDF()
+    RunSelected "PUBLISH"
+End Sub
+
+Public Sub ApplyPages()
+    RunSelected "PAGE"
+End Sub
+
+Public Sub RenameLayouts()
+    RunSelected "RENAME"
+End Sub
+
+Public Sub SortTabs()
+    RunSelected "SORT"
+End Sub
+
+Public Sub DeleteLayouts()
+    RunSelected "DELETE"
+End Sub
+
+Public Sub ReloadFrames()
+    RunSelected "RELOAD"
+End Sub
+
+Public Sub CreateViewports()
+    RunSelected "VIEWPORT"
+End Sub
+
+Private Function IsCadWrite(ByVal action As String) As Boolean
+    Select Case action
+    Case "CREATE", "UPDATE", "PAGE", "RENAME", "SORT", "DELETE", "RELOAD", "VIEWPORT": IsCadWrite = True
+    End Select
+End Function
+
+Private Sub CheckCadAction(ByVal doc As Object, ByVal s As Worksheet, ByVal r As Long, ByVal action As String)
+    Dim l As Object, b As Object, d As Object, k As Variant, v As String, paper As String, old As String, setup As String, pc As Object
+    If CLng(doc.GetVariable("CMDACTIVE")) <> 0 Then Err.Raise 5, , "Finish the current AutoCAD command first"
+    Set l = FindLayout(doc, T(s.Cells(r, 7).Value2))
+    paper = UCase$(T(s.Cells(r, 6).Value2))
+    If action = "PAGE" Or action = "CREATE" Then
+        setup = T(s.Cells(r, COL_SETUP).Value2)
+        If Len(setup) = 0 Then setup = PaperSetting("PAGE", paper)
+        If Len(setup) > 0 Then
+            Set pc = doc.PlotConfigurations.Item(setup)
+            If pc.ModelType Then Err.Raise 5, , "Named setup must be paper space"
+        End If
+    End If
+    Select Case action
+    Case "CREATE"
+        If Not l Is Nothing Then Err.Raise 5, , "Layout already exists: " & l.Name
+        CheckTemplate doc, s, r, False
+    Case "RENAME"
+        old = T(s.Cells(r, COL_OLD).Value2)
+        If Not SafeName(old) Or UCase$(old) = "MODEL" Then Err.Raise 5, , "Provide old layout name in AB"
+        If Not l Is Nothing Then Err.Raise 5, , "New layout name already exists"
+        Set l = FindLayout(doc, old)
+        If l Is Nothing Then Err.Raise 5, , "Old layout not found: " & old
+    Case Else
+        If l Is Nothing Then Err.Raise 5, , "Layout not found: " & T(s.Cells(r, 7).Value2)
+        If l.ModelType Then Err.Raise 5, , "Model cannot be changed"
+        Select Case action
+        Case "UPDATE"
+            Set b = RowFrame(l, s, r)
+            If b Is Nothing Then
+                If UCase$(RequestedFrame(s, r)) = "NONE" Then Exit Sub
+                Err.Raise 5, , "Matching title block not found"
+            End If
+            If UCase$(RequestedFrame(s, r)) = "NONE" Then Err.Raise 5, , "Use Reload frame to remove existing frame explicitly"
+            Set d = AttrDict(b)
+            If d.Count = 0 Then Err.Raise 5, , "No mapped editable attributes; check Config"
+            For Each k In d.Keys
+                v = TagVal(s, r, CStr(k))
+                If v = "!CLEAR" And (k = "NUMBER" Or k = "TITLE" Or k = "SCALE" Or k = "PAPER") Then Err.Raise 5, , "Required field cannot be cleared"
+            Next
+        Case "RELOAD"
+            CheckTemplate doc, s, r, True
+        Case "VIEWPORT"
+            If Len(T(s.Cells(r, 13).Value2)) = 0 Then Err.Raise 5, , "Pick rectangle or fill M:P first"
+        Case "PDF"
+            v = PdfStem(s, r)
+            If StrComp(l.ConfigName, Config("PC3", "AutoCAD PDF (General Documentation).pc3"), vbTextCompare) <> 0 Then Err.Raise 5, , "Layout is not using the configured PDF device"
+        Case "PUBLISH"
+            If Not doc.Saved Then Err.Raise 5, , "Save reviewed DWG changes yourself before multi-sheet publish"
+            If StrComp(l.ConfigName, Config("PC3", "AutoCAD PDF (General Documentation).pc3"), vbTextCompare) <> 0 Then Err.Raise 5, , "Layout is not using the configured PDF device"
+        End Select
+    End Select
+End Sub
+
+Public Sub PickModelRect()
+    ' Exactly one selected row. GetPoint returns WCS; write Excel only after both picks.
+    On Error GoTo failed
+    Dim s As Worksheet, app As Object, doc As Object, was As Object, model As Object
+    Dim a As Variant, b As Variant, r As Long, selectedRow As Long, previousSpace As Long, previousMSpace As Boolean
+    Dim n As Long, msg As String
+    Set s = WS(SHEETS_NAME)
+    For r = FIRST_ROW To LastRow(s)
+        If Selected(s.Cells(r, 1).Value2) Then
+            If selectedRow > 0 Then Err.Raise 5, , "Select exactly one row for picking a rectangle"
+            selectedRow = r
+        End If
+    Next
+    If selectedRow = 0 Then Err.Raise 5, , "Select one row first"
+    Set app = CadApp()
+    Set doc = GetOpenDoc(app, RowDwg(s, selectedRow))
+    If CLng(doc.GetVariable("CMDACTIVE")) <> 0 Then Err.Raise 5, , "Finish the current command first"
+    doc.Activate
+    Set was = doc.ActiveLayout
+    previousSpace = doc.ActiveSpace
+    If previousSpace = 0 Then previousMSpace = doc.MSpace
+    For Each model In doc.Layouts
+        If model.ModelType Then Exit For
+    Next
+    Set doc.ActiveLayout = model
+    doc.ActiveSpace = 1
+    MsgBox "Switch to AutoCAD and pick two opposite corners in model space. Esc cancels without writing.", vbInformation
+    a = doc.Utility.GetPoint(, vbCrLf & "Pick first corner: ")
+    b = doc.Utility.GetPoint(a, vbCrLf & "Pick opposite corner: ")
+    If Abs(CDbl(a(0)) - CDbl(b(0))) < 0.000001 Or Abs(CDbl(a(1)) - CDbl(b(1))) < 0.000001 Then Err.Raise 5, , "Rectangle has zero area"
+    If Abs(CDbl(a(2)) - CDbl(b(2))) > 0.000001 Then Err.Raise 5, , "Use a planar XY rectangle"
+    s.Cells(selectedRow, 13).Value2 = Application.Min(a(0), b(0))
+    s.Cells(selectedRow, 14).Value2 = Application.Min(a(1), b(1))
+    s.Cells(selectedRow, 15).Value2 = Application.Max(a(0), b(0))
+    s.Cells(selectedRow, 16).Value2 = Application.Max(a(1), b(1))
+    RowStatus s, selectedRow, "PICK", "OK", "WCS rectangle recorded; no drawing geometry changed"
+    GoTo restore
+failed:
+    n = Err.Number: msg = Err.Description
+restore:
+    On Error Resume Next
+    If Not was Is Nothing Then
+        Set doc.ActiveLayout = was
+        doc.ActiveSpace = previousSpace
+        If previousSpace = 0 Then doc.MSpace = previousMSpace
+    End If
+    On Error GoTo 0
+    If n <> 0 Then MsgBox "Pick cancelled/stopped: " & msg, vbExclamation
+End Sub
+
+Private Sub SortSelectedTabs(ByVal s As Worksheet, ByVal app As Object, ByVal valid As Object, ByVal backed As Object)
+    Dim paths As Object, p As Variant, pRow As Variant, r As Long, n As Long, i As Long, j As Long
+    Dim doc As Object, l As Object, chosen As Collection, names() As String, orig() As String, selectedNames As Object
+    Set paths = CreateObject("Scripting.Dictionary"): paths.CompareMode = vbTextCompare
+    For r = FIRST_ROW To LastRow(s)
+        If valid.Exists(CStr(r)) Then
+            If Not paths.Exists(RowDwg(s, r)) Then paths.Add RowDwg(s, r), True
+        End If
+    Next
+    For Each p In paths.Keys
+        Set doc = GetOpenDoc(app, CStr(p))
+        Set chosen = New Collection
+        Set selectedNames = CreateObject("Scripting.Dictionary"): selectedNames.CompareMode = vbTextCompare
+        For r = FIRST_ROW To LastRow(s)
+            If valid.Exists(CStr(r)) Then
+                If StrComp(RowDwg(s, r), CStr(p), vbTextCompare) = 0 Then
+                    chosen.Add T(s.Cells(r, 7).Value2)
+                    selectedNames.Add T(s.Cells(r, 7).Value2), r
+                End If
+            End If
+        Next
+        n = doc.Layouts.Count - 1
+        ReDim names(1 To n): ReDim orig(1 To n)
+        For Each l In doc.Layouts
+            If Not l.ModelType Then
+                i = l.TabOrder
+                If i < 1 Or i > n Then Err.Raise 5, , "Invalid CAD tab order"
+                If Len(orig(i)) > 0 Then Err.Raise 5, , "Duplicate CAD tab order"
+                orig(i) = l.Name
+            End If
+        Next
+        j = 1
+        For i = 1 To n
+            If selectedNames.Exists(orig(i)) Then
+                names(i) = chosen(j): j = j + 1
+            Else
+                names(i) = orig(i)
+            End If
+        Next
+        If Not backed.Exists(CStr(p)) Then Err.Raise 5, , "Backup missing for selected drawing"
+        doc.Activate
+        doc.StartUndoMark
+        On Error GoTo sortFailed
+        For i = 1 To n
+            Set l = doc.Layouts.Item(names(i))
+            If l.TabOrder <> i Then l.TabOrder = i
+        Next
+        For i = 1 To n
+            Set l = doc.Layouts.Item(names(i))
+            If l.TabOrder <> i Then Err.Raise 5, , "Tab order verification failed"
+        Next
+        doc.EndUndoMark
+        On Error GoTo 0
+        For Each pRow In selectedNames.Keys
+            RowStatus s, CLng(selectedNames(pRow)), "SORT", "OK", "Tab order updated; review and save manually"
+        Next
+    Next
+    MsgBox "Selected tabs sorted in worksheet order. Unselected final positions preserved.", vbInformation
+    Exit Sub
+sortFailed:
+    Dim msg As String
+    msg = Err.Description
+    On Error Resume Next
+    For i = 1 To n
+        Set l = doc.Layouts.Item(orig(i))
+        l.TabOrder = i
+    Next
+    doc.EndUndoMark
+    On Error GoTo 0
+    Err.Raise 5, , "Sort stopped; check open drawing and backup: " & msg
+End Sub
+
+Private Function DsdValue(ByVal value As String) As String
+    If InStr(value, vbCr) > 0 Or InStr(value, vbLf) > 0 Or InStr(value, Chr$(0)) > 0 Or InStr(value, """") > 0 Or InStr(value, "[") > 0 Or InStr(value, "]") > 0 Then Err.Raise 5, , "Unsupported DSD character in path or layout"
+    DsdValue = value
+End Function
+
+Private Function LispString(ByVal value As String) As String
+    LispString = """" & Replace(DsdValue(value), "\", "/") & """"
+End Function
+
+Private Function JobFolder(ByVal parent As String, ByVal prefix As String) As String
+    Dim f As Object, dir As String
+    Set f = FS()
+    Do
+        dir = f.BuildPath(parent, prefix & "_" & Format$(Now, "yyyymmdd_hhnnss") & "_" & f.GetBaseName(f.GetTempName))
+    Loop While f.FolderExists(dir) Or f.FileExists(dir)
+    f.CreateFolder dir
+    JobFolder = dir
+End Function
+
+Private Sub WriteAnsiChecked(ByVal path As String, ByVal contents As String)
+    ' Round trip using current Windows code page; never silently corrupt Chinese paths.
+    Dim f As Object, stream As Object, got As String
+    Set f = FS()
+    Set stream = f.CreateTextFile(path, False, False)
+    stream.Write contents
+    stream.Close
+    Set stream = f.OpenTextFile(path, 1, False, 0)
+    got = stream.ReadAll
+    stream.Close
+    If StrComp(got, contents, vbBinaryCompare) <> 0 Then Err.Raise 5, , "Text cannot be represented in current Windows code page; use ASCII paths or matching system locale"
+End Sub
+
+Private Sub PublishSelected(ByVal s As Worksheet, ByVal app As Object, ByVal valid As Object)
+    ' Native AutoCAD multi-PDF DSD. Unique job directory avoids existing PDF/CSV overwrites.
+    ' SendCommand may return before completion; never report OK merely because it returned.
+    Dim job As String, dsd As String, pdf As String, report As String, content As String, stem As String
+    Dim r As Long, count As Long, doc As Object, host As Object, command As String, p As String
+    Dim nl As String
+    nl = vbCrLf
+    stem = Config("PUBLISH_NAME", "DrawingSet")
+    If Not SafeName(stem) Then Err.Raise 5, , "Invalid PUBLISH_NAME"
+    job = JobFolder(OutputFolder(), "publish")
+    dsd = JoinPath(job, "selected.dsd")
+    report = JoinPath(job, "selected.csv")
+    pdf = JoinPath(job, stem & ".pdf")
+    content = "[DWF6Version]" & nl & "Ver=1" & nl & "[DWF6MinorVersion]" & nl & "MinorVer=1" & nl
+    For r = FIRST_ROW To LastRow(s)
+        If valid.Exists(CStr(r)) Then
+            p = RowDwg(s, r)
+            Set doc = GetOpenDoc(app, p)
+            If Not doc.Saved Then Err.Raise 5, , "Save the reviewed DWG first"
+            If host Is Nothing Then Set host = doc
+            count = count + 1
+            content = content & "[DWF6Sheet:" & Format$(count, "0000") & "-" & DsdValue(T(s.Cells(r, 3).Value2)) & "]" & nl
+            content = content & "DWG=" & DsdValue(p) & nl & "Layout=" & DsdValue(T(s.Cells(r, 7).Value2)) & nl
+            content = content & "Setup=" & nl & "OriginalSheetPath=" & DsdValue(p) & nl & "Has Plot Port=0" & nl & "Has3DDWF=0" & nl
+        End If
+    Next
+    content = content & "[Target]" & nl & "Type=6" & nl & "DWF=" & DsdValue(pdf) & nl & "OUT=" & DsdValue(job & "\") & nl & "PWD=" & nl
+    content = content & "[AutoCAD Block Data]" & nl & "IncludeBlockInfo=0" & nl & "BlockTmplFilePath=" & nl
+    content = content & "[SheetSet Properties]" & nl & "IsSheetSet=FALSE" & nl & "IsHomogeneous=FALSE" & nl & "SheetSet Name=" & nl
+    content = content & "NoOfCopies=1" & nl & "PlotStampOn=FALSE" & nl & "ViewFile=FALSE" & nl & "JobID=0" & nl & "SelectionSetName=" & nl
+    content = content & "AcadProfile=" & nl & "CategoryName=" & nl & "LogFilePath=" & DsdValue(report) & nl & "IncludeLayer=TRUE" & nl
+    content = content & "LineMerge=FALSE" & nl & "PromptForDwfName=FALSE" & nl & "PwdProtectPublishedDWF=FALSE" & nl & "PromptForPwd=FALSE" & nl
+    WriteAnsiChecked dsd, content
+    host.Activate
+    ' Restore variables inside the command, not in Excel before an asynchronous command finishes.
+    command = "((lambda (fd bg / result) (setvar ""FILEDIA"" 0) (setvar ""BACKGROUNDPLOT"" 0) "
+    command = command & "(setq result (vl-catch-all-apply 'command-s (list ""_.-PUBLISH"" " & LispString(dsd) & "))) "
+    command = command & "(setvar ""FILEDIA"" fd) (setvar ""BACKGROUNDPLOT"" bg) (if (vl-catch-all-error-p result) (princ (vl-catch-all-error-message result))) (princ)) "
+    command = command & "(getvar ""FILEDIA"") (getvar ""BACKGROUNDPLOT""))"
+    LogLine "PUBLISH", 0, "DSD", dsd
+    LogLine "PUBLISH", 0, "EXPECTED", pdf & " | " & count & " sheet(s); inspect CSV: " & report
+    host.SendCommand command & vbCr
+    For r = FIRST_ROW To LastRow(s)
+        If valid.Exists(CStr(r)) Then RowStatus s, r, "PUBLISH", "SUBMITTED", pdf
+    Next
+    MsgBox "Native publish submitted. Check AutoCAD's publish report, PDF page count and order. Output: " & job, vbInformation
+End Sub
+
+
+Private Function RequestedFrame(ByVal s As Worksheet, ByVal r As Long) As String
+    Dim mode As String
+    mode = UCase$(T(s.Cells(r, COL_FRAME_MODE).Value2))
+    Select Case mode
+    Case "", "FRAME": RequestedFrame = BlockForPaper(T(s.Cells(r, 6).Value2))
+    Case "NONE": RequestedFrame = "NONE"
+    Case Else: Err.Raise 5, , "Frame mode must be FRAME or NONE"
+    End Select
+End Function
+
+Private Function ImportedFrame(ByVal l As Object, ByVal paper As String) As Object
+    Dim e As Object, nm As String, configured As String
+    configured = BlockForPaper(paper)
+    For Each e In l.Block
+        If e.ObjectName = "AcDbBlockReference" Then
+            nm = e.Name
+            On Error Resume Next
+            nm = e.EffectiveName
+            On Error GoTo 0
+            If (UCase$(configured) <> "NONE" And StrComp(nm, configured, vbTextCompare) = 0) Or Left$(UCase$(nm), Len("CLM_R_" & paper & "_")) = "CLM_R_" & paper & "_" Then
+                If Not ImportedFrame Is Nothing Then Err.Raise 5, , "Multiple matching frames; identify the intended frame first"
+                Set ImportedFrame = e
+            End If
+        End If
+    Next
+End Function
+
+Private Function RowFrame(ByVal l As Object, ByVal s As Worksheet, ByVal r As Long) As Object
+    Dim name As String
+    name = T(s.Cells(r, COL_FRAME).Value2)
+    If Len(name) > 0 Then
+        Set RowFrame = MarkBlock(l, name)
+        If RowFrame Is Nothing Then Err.Raise 5, , "Recorded title block not found; inspect AC"
+    Else
+        Set RowFrame = ImportedFrame(l, UCase$(T(s.Cells(r, 6).Value2)))
+    End If
+End Function
+
+Private Sub SetFrameLayer(ByVal doc As Object, ByVal block As Object)
+    Dim name As String, layer As Object
+    name = Config("FRAME_LAYER")
+    If Len(name) = 0 Then Exit Sub
+    If Not SafeName(name) Then Err.Raise 5, , "Invalid frame layer"
+    On Error Resume Next
+    Set layer = doc.Layers.Item(name)
+    On Error GoTo 0
+    If layer Is Nothing Then Set layer = doc.Layers.Add(name)
+    If layer.Lock Then Err.Raise 5, , "Frame layer is locked"
+    block.Layer = name
+End Sub
+
+Private Sub CheckTemplate(ByVal doc As Object, ByVal s As Worksheet, ByVal r As Long, ByVal replacing As Boolean)
+    Dim name As String, paper As String, path As String, b As Object
+    paper = UCase$(T(s.Cells(r, 6).Value2))
+    name = RequestedFrame(s, r)
+    If UCase$(name) = "NONE" Then Exit Sub
+    If Not SafeName(name) Then Err.Raise 5, , "Invalid configured block name"
+    path = ResolvePath(PaperSetting("TEMPLATE", paper))
+    If Len(path) > 0 Then
+        If LCase$(Right$(path, 4)) <> ".dwg" Or Not ExistsFile(path) Then Err.Raise 5, , "Invalid title-block DWG: " & path
+        If StrComp(path, doc.FullName, vbTextCompare) = 0 Then Err.Raise 5, , "Use a separate self-contained title-block DWG"
+        Exit Sub
+    End If
+    If replacing Then Err.Raise 5, , "Provide template DWG for " & paper
+    If StrComp(name, B_MARK & "_" & paper, vbTextCompare) = 0 Then Exit Sub
+    On Error Resume Next
+    Set b = doc.Blocks.Item(name)
+    On Error GoTo 0
+    If b Is Nothing Then Err.Raise 5, , "Missing title-block definition: " & name
+End Sub
+
+Private Sub CopyMatchingAttributes(ByVal oldBlock As Object, ByVal newBlock As Object)
+    Dim values As Object, a As Variant, x As Variant
+    If oldBlock Is Nothing Then Exit Sub
+    If Not oldBlock.HasAttributes Or Not newBlock.HasAttributes Then Exit Sub
+    Set values = CreateObject("Scripting.Dictionary"): values.CompareMode = vbTextCompare
+    a = oldBlock.GetAttributes
+    For Each x In a
+        If values.Exists(x.TagString) Then Err.Raise 5, , "Duplicate old attribute tag"
+        values.Add x.TagString, x.TextString
+    Next
+    a = newBlock.GetAttributes
+    For Each x In a
+        If values.Exists(x.TagString) Then
+            x.TextString = values(x.TagString)
+            x.Update
+        End If
+    Next
+End Sub
+
+Private Sub ReplaceFrame(ByVal doc As Object, ByVal l As Object, ByVal s As Worksheet, ByVal r As Long)
+    ' Versioned, staged replacement of only the selected block reference.
+    ' Old definition is never overwritten or globally ATTSYNC'ed; unrelated references are unchanged.
+    Dim oldBlock As Object, newBlock As Object, existing As Object, f As Object
+    Dim paper As String, name As String, dest As String, source As String, base As String
+    Dim factor As Double, pos As Variant, rotation As Double, oldLayer As String
+    Dim n As Long, msg As String, oldRemoved As Boolean
+    Set oldBlock = RowFrame(l, s, r)
+    paper = UCase$(T(s.Cells(r, 6).Value2))
+    If UCase$(RequestedFrame(s, r)) = "NONE" Then
+        If oldBlock Is Nothing Then Err.Raise 5, , "No identified old title block to remove"
+        oldBlock.Delete
+        s.Cells(r, COL_FRAME).ClearContents
+        Exit Sub
+    End If
+    name = StagedFrameSource(doc, paper)
+    factor = FrameFactor(s, r)
+    pos = Pt(0, 0)
+    If Not oldBlock Is Nothing Then
+        pos = oldBlock.InsertionPoint
+        rotation = oldBlock.Rotation
+        oldLayer = oldBlock.Layer
+    End If
+    On Error GoTo failed
+    Set newBlock = l.Block.InsertBlock(pos, name, factor, factor, factor, rotation)
+    CopyMatchingAttributes oldBlock, newBlock
+    Dim mapped As Object
+    Set mapped = AttrDict(newBlock)
+    If mapped.Count > 0 Then ApplyAttrs newBlock, s, r, True
+    If Len(oldLayer) > 0 Then newBlock.Layer = oldLayer
+    SetFrameLayer doc, newBlock
+    If Not oldBlock Is Nothing Then
+        oldBlock.Delete
+        oldRemoved = True
+    End If
+    s.Cells(r, COL_FRAME).Value2 = newBlock.Name
+    doc.Regen 1
+    Exit Sub
+failed:
+    n = Err.Number: msg = Err.Description
+    On Error Resume Next
+    If Not newBlock Is Nothing And Not oldRemoved Then newBlock.Delete
+    On Error GoTo 0
+    Err.Raise n, , "Frame replacement stopped: " & msg
+End Sub
+
+Private Sub ReplaceViewport(ByVal doc As Object, ByVal l As Object, ByVal s As Worksheet, ByVal r As Long)
+    Dim old As Object, fresh As Object, e As Object, handle As String, w As Double, h As Double
+    Dim n As Long, msg As String, oldRemoved As Boolean
+    handle = T(s.Cells(r, COL_VIEWPORT).Value2)
+    If Len(handle) > 0 Then
+        For Each e In l.Block
+            If e.ObjectName = "AcDbViewport" And StrComp(e.Handle, handle, vbTextCompare) = 0 Then Set old = e
+        Next
+        If old Is Nothing Then Err.Raise 5, , "Managed viewport handle is stale; inspect layout and clear AF if appropriate"
+    End If
+    PaperSize T(s.Cells(r, 6).Value2), w, h
+    On Error GoTo failed
+    Set fresh = AddViewport(doc, l, s, r, w, h)
+    If fresh Is Nothing Then Err.Raise 5, , "No rectangle"
+    If Not old Is Nothing Then
+        old.Delete
+        oldRemoved = True
+    End If
+    s.Cells(r, COL_VIEWPORT).Value2 = fresh.Handle
+    doc.Regen 1
+    Exit Sub
+failed:
+    n = Err.Number: msg = Err.Description
+    On Error Resume Next
+    doc.MSpace = False
+    If Not fresh Is Nothing And Not oldRemoved Then fresh.Delete
+    On Error GoTo 0
+    Err.Raise n, , "Viewport replacement stopped: " & msg
+End Sub
+
+Public Sub SortRegister()
+    On Error GoTo failed
+    Dim s As Worksheet, last As Long, r As Long, k As String, seen As Object
+    Set s = WS(SHEETS_NAME)
+    last = LastRow(s)
+    If last < FIRST_ROW Then Exit Sub
+    Set seen = CreateObject("Scripting.Dictionary")
+    For r = FIRST_ROW To last
+        If Len(T(s.Cells(r, 3).Value2)) > 0 Or Len(T(s.Cells(r, 7).Value2)) > 0 Then
+            k = T(s.Cells(r, COL_ORDER).Value2)
+            If Not IsNumeric(k) Then Err.Raise 5, , "Fill numeric sequence in AE for every populated row"
+            If seen.Exists(CStr(CDbl(k))) Then Err.Raise 5, , "Duplicate sequence in AE"
+            seen.Add CStr(CDbl(k)), True
+        End If
+    Next
+    If MsgBox("Sort entire worksheet rows by AE? CAD is not changed.", vbQuestion + vbYesNo + vbDefaultButton2) <> vbYes Then Exit Sub
+    s.Range("A4:BZ" & last).Sort Key1:=s.Range("AE5"), Order1:=xlAscending, Header:=xlYes
+    Exit Sub
+failed:
+    MsgBox Err.Description, vbExclamation
+End Sub
+
+Public Sub ResetRegister()
+    Dim s As Worksheet, last As Long
+    Set s = WS(SHEETS_NAME)
+    last = LastRow(s)
+    If last < FIRST_ROW Then Exit Sub
+    If MsgBox("Clear all register inputs and statuses? Save a workbook copy first. CAD files, Config and Log will not be changed.", vbQuestion + vbYesNo + vbDefaultButton2) <> vbYes Then Exit Sub
+    s.Range("A" & FIRST_ROW & ":BZ" & last).ClearContents
+    LogLine "RESET", 0, "OK", "Register cleared; DWGs untouched"
+End Sub
+
+Public Sub GenerateLayoutNames()
+    Dim s As Worksheet, r As Long, name As String
+    Set s = WS(SHEETS_NAME)
+    For r = FIRST_ROW To LastRow(s)
+        If Selected(s.Cells(r, 1).Value2) And Len(T(s.Cells(r, 7).Value2)) = 0 Then
+            If Len(T(s.Cells(r, 3).Value2)) = 0 Or Len(T(s.Cells(r, 4).Value2)) = 0 Then GoTo nextName
+            name = T(s.Cells(r, 3).Value2) & "_" & T(s.Cells(r, 4).Value2)
+            If SafeName(name) Then
+                s.Cells(r, 7).Value2 = name
+            Else
+                RowStatus s, r, "NAME", "BLOCKED", "Invalid generated layout name; fill G manually"
+            End If
+        End If
+nextName:
+    Next
+End Sub
+
+Private Function ValidAttTag(ByVal tag As String) As Boolean
+    Dim i As Long, a As String
+    If Len(tag) < 1 Or Len(tag) > 64 Then Exit Function
+    For i = 1 To Len(tag)
+        a = Mid$(tag, i, 1)
+        If i = 1 Then
+            If a < "A" Or a > "Z" Then Exit Function
+        Else
+            If Not (a >= "A" And a <= "Z") And Not (a >= "0" And a <= "9") And a <> "_" Then Exit Function
+        End If
+    Next
+    ValidAttTag = True
+End Function
+
+Private Function MapLast(ByVal sh As Worksheet) As Long
+    MapLast = sh.Cells(sh.Rows.Count, 4).End(xlUp).Row
+    If MapLast > MAX_ROWS Then Err.Raise 5, , "Mapping table exceeds limit"
+End Function
+
+Private Function MapRow(ByVal sh As Worksheet, ByVal tag As String) As Long
+    Dim r As Long
+    For r = 4 To MapLast(sh)
+        If StrComp(T(sh.Cells(r, 4).Value2), tag, vbTextCompare) = 0 Then
+            MapRow = r
+            Exit Function
+        End If
+    Next
+End Function
+
+Public Sub AddAttributeTag()
+    On Error GoTo failed
+    Dim tag As Variant, displayLabel As Variant, value As Variant, sh As Worksheet, r As Long, m As Long
+    tag = Application.InputBox("Attribute tag (ASCII A-Z, digits, underscore; starts with a letter)", "New tag", Type:=2)
+    If VarType(tag) = vbBoolean Then Exit Sub
+    tag = UCase$(T(tag))
+    If Not ValidAttTag(CStr(tag)) Then Err.Raise 5, , "Invalid attribute tag"
+    Set sh = WS(CONFIG_NAME)
+    If MapRow(sh, CStr(tag)) > 0 Or KnownBuiltin(CStr(tag)) Then Err.Raise 5, , "Tag already registered"
+    displayLabel = Application.InputBox("Display label, e.g. Reviewer", "New tag", Type:=2)
+    If VarType(displayLabel) = vbBoolean Then Exit Sub
+    If Len(T(displayLabel)) = 0 Then Err.Raise 5, , "Label required"
+    value = Application.InputBox("Initial common value (optional)", "New tag", Type:=2)
+    If VarType(value) = vbBoolean Then Exit Sub
+    r = 40
+    Do While Len(T(sh.Cells(r, 1).Value2)) > 0 Or Len(T(sh.Cells(r, 2).Value2)) > 0
+        r = r + 1
+        If r > MAX_ROWS Then Err.Raise 5, , "No free common field slot"
+    Loop
+    m = MapLast(sh) + 1
+    sh.Range("A" & r & ":B" & r).NumberFormat = "@"
+    sh.Cells(r, 1).Value2 = T(displayLabel)
+    sh.Cells(r, 2).Value2 = T(value)
+    sh.Range("D" & m & ":F" & m).NumberFormat = "@"
+    sh.Cells(m, 4).Value2 = CStr(tag)
+    sh.Cells(m, 5).Value2 = "CELL:B" & r
+    sh.Cells(m, 6).Value2 = T(displayLabel)
+    MsgBox "Tag registered. Generate ATTDEF kit and add it to your frame DWG, then reload frames.", vbInformation
+    Exit Sub
+failed:
+    MsgBox Err.Description, vbExclamation
+End Sub
+
+Public Sub DeleteAttributeTag()
+    On Error GoTo failed
+    Dim tag As Variant, sh As Worksheet, r As Long, m As Long, source As String, a As String, used As Boolean
+    Set sh = WS(CONFIG_NAME)
+    tag = Application.InputBox("Enter an actual custom tag shown in Config column D", "Delete mapping", Type:=2)
+    If VarType(tag) = vbBoolean Then Exit Sub
+    r = MapRow(sh, UCase$(T(tag)))
+    If r = 0 Then Err.Raise 5, , "Tag not found"
+    source = UCase$(T(sh.Cells(r, 5).Value2))
+    If KnownBuiltin(source) Then Err.Raise 5, , "Standard field mapping cannot be removed here"
+    If MsgBox("Remove this custom mapping? CAD attributes will NOT be deleted.", vbQuestion + vbYesNo + vbDefaultButton2) <> vbYes Then Exit Sub
+    If Left$(source, 5) = "CELL:" Then
+        a = CommonAddress(source)
+        For m = 4 To MapLast(sh)
+            If m <> r And StrComp(T(sh.Cells(m, 5).Value2), source, vbTextCompare) = 0 Then used = True
+        Next
+        If Not used Then
+            sh.Range(a).Offset(0, -1).ClearContents
+            sh.Range(a).ClearContents
+        End If
+    End If
+    sh.Range("D" & r & ":F" & r).ClearContents
+    Exit Sub
+failed:
+    MsgBox Err.Description, vbExclamation
+End Sub
+
+Private Function DxfPair(ByVal code As Long, ByVal value As String) As String
+    DxfPair = CStr(code) & vbCrLf & value & vbCrLf
+End Function
+
+Public Sub GenerateAttdefKit()
+    On Error GoTo failed
+    Dim sh As Worksheet, r As Long, tag As String, d As Object, contents As String, y As Long, file As String
+    Set sh = WS(CONFIG_NAME)
+    Set d = CreateObject("Scripting.Dictionary"): d.CompareMode = vbTextCompare
+    contents = DxfPair(0, "SECTION") & DxfPair(2, "HEADER") & DxfPair(9, "$ACADVER") & DxfPair(1, "AC1009") & DxfPair(0, "ENDSEC")
+    contents = contents & DxfPair(0, "SECTION") & DxfPair(2, "ENTITIES")
+    For r = 4 To MapLast(sh)
+        tag = UCase$(T(sh.Cells(r, 4).Value2))
+        If Len(tag) > 0 Then
+            If Not ValidAttTag(tag) Or d.Exists(tag) Then Err.Raise 5, , "Invalid or duplicate tag in Config"
+            If Not KnownTag(UCase$(T(sh.Cells(r, 5).Value2))) Then Err.Raise 5, , "Invalid mapping for tag " & tag
+            d.Add tag, True
+            contents = contents & DxfPair(0, "ATTDEF") & DxfPair(8, "0") & DxfPair(10, "0") & DxfPair(20, CStr(y)) & DxfPair(30, "0")
+            contents = contents & DxfPair(40, "3.5") & DxfPair(1, tag) & DxfPair(2, tag) & DxfPair(3, tag) & DxfPair(70, "0")
+            y = y - 8
+        End If
+    Next
+    contents = contents & DxfPair(0, "ENDSEC") & DxfPair(0, "EOF")
+    file = UniqueFile(JoinPath(OutputFolder(), "ATTDEF_KIT.dxf"))
+    WriteAnsiChecked file, contents
+    LogLine "ATTDEF", 0, "OK", file
+    MsgBox "Open the DXF in AutoCAD; copy the required ATTDEF entities into your own title-block DWG.", vbInformation
+    Exit Sub
+failed:
+    MsgBox Err.Description, vbExclamation
+End Sub
+
+Public Sub ImportProjectInfo()
+    ' Explicit local UTF-8 text, KEY=VALUE lines; never import arbitrary executable formulas.
+    On Error GoTo failed
+    Dim filename As Variant, stream As Object, content As String, lines As Variant, line As Variant, at As Long
+    Dim k As String, v As String, sh As Worksheet, rows As Object, values As Object, r As Long, key As Variant, preview As String
+    filename = Application.GetOpenFilename("UTF-8 text (*.txt),*.txt", , "Select project information")
+    If VarType(filename) = vbBoolean Then Exit Sub
+    Set stream = CreateObject("ADODB.Stream")
+    stream.Type = 2: stream.Charset = "utf-8": stream.Open: stream.LoadFromFile CStr(filename)
+    If stream.Size > 1048576 Then stream.Close: Err.Raise 5, , "Project info file exceeds 1 MB"
+    content = stream.ReadText: stream.Close
+    Set sh = WS(CONFIG_NAME)
+    Set rows = CreateObject("Scripting.Dictionary"): rows.CompareMode = vbTextCompare
+    Set values = CreateObject("Scripting.Dictionary"): values.CompareMode = vbTextCompare
+    For r = 4 To 38
+        k = T(sh.Cells(r, 1).Value2)
+        If k = "PROJECT_DEFAULT" Or k = "REV_DEFAULT" Or k = "DATE_DEFAULT" Or k = "DESIGNER_DEFAULT" Then rows.Add k, r
+    Next
+    Dim m As Long, field As String, cellAddress As String
+    For m = 4 To MapLast(sh)
+        field = UCase$(T(sh.Cells(m, 5).Value2))
+        If Left$(field, 5) = "CELL:" Then
+            cellAddress = CommonAddress(field)
+            r = sh.Range(cellAddress).Row
+            k = T(sh.Cells(r, 1).Value2)
+            If Len(k) > 0 Then
+                If rows.Exists(k) Then
+                    If CLng(rows(k)) <> r Then Err.Raise 5, , "Duplicate project field label"
+                Else
+                    rows.Add k, r
+                End If
+            End If
+        End If
+    Next
+    lines = Split(Replace(content, vbCrLf, vbLf), vbLf)
+    For Each line In lines
+        at = InStr(CStr(line), "=")
+        If at > 0 Then
+            k = Trim$(Left$(CStr(line), at - 1)): v = Trim$(Mid$(CStr(line), at + 1))
+            Select Case k
+            Case "PROJECT", ChrW(&H5DE5&) & ChrW(&H4E8B&) & ChrW(&H540D&) & ChrW(&H79F0&), ChrW(&H9879&) & ChrW(&H76EE&) & ChrW(&H540D&) & ChrW(&H79F0&): k = "PROJECT_DEFAULT"
+            Case "REV": k = "REV_DEFAULT"
+            Case "DATE": k = "DATE_DEFAULT"
+            Case "DESIGNER": k = "DESIGNER_DEFAULT"
+            End Select
+            If rows.Exists(k) And Len(v) > 0 Then
+                If v = "!CLEAR" Then Err.Raise 5, , "Imported clear token is not permitted"
+                If values.Exists(k) Then Err.Raise 5, , "Duplicate imported key"
+                values.Add k, v
+                If Len(preview) < 800 Then preview = preview & k & "=" & Left$(v, 80) & vbCrLf
+            End If
+        End If
+    Next
+    If values.Count = 0 Then Err.Raise 5, , "No matching nonempty fields"
+    If MsgBox("Import " & values.Count & " project fields into Config only?" & vbCrLf & preview, vbQuestion + vbYesNo + vbDefaultButton2) <> vbYes Then Exit Sub
+    For Each key In values.Keys
+        r = CLng(rows(key))
+        sh.Cells(r, 2).NumberFormat = "@"
+        sh.Cells(r, 2).Value2 = CStr(values(key))
+    Next
+    LogLine "PROJECT_IMPORT", 0, "OK", CStr(values.Count) & " project fields updated; CAD untouched"
+    Exit Sub
+failed:
+    MsgBox Err.Description, vbExclamation
+End Sub
+
+Public Sub CreateDemoDWGs()
+    ' Create new synthetic DWGs through AutoCAD itself. Never Save/SaveAs an existing project.
+    On Error GoTo failed
+    Dim app As Object, demoDoc As Object, e As Object, dir As String, file As String
+    Dim s As Worksheet, sh As Worksheet, r As Long, i As Long, row As Long, paper As String, w As Double, h As Double
+    Dim b As Object, entity As Object, data(0 To 7) As Double, dx As Double, dy As Double, p As Variant
+    If Config("DEMO_MODE") <> "Y" Then Err.Raise 5, , "Demo generation is available only in the demo workbook"
+    Set s = WS(SHEETS_NAME)
+    If T(s.Cells(FIRST_ROW, 3).Value2) <> "A-01" Or T(s.Cells(FIRST_ROW + 1, 3).Value2) <> "A-02" Then Err.Raise 5, , "Use a fresh demo workbook"
+    If MsgBox("Generate two new synthetic DWGs and four blank frame-template DWGs in a unique output folder? Demo rows will point to those new files.", vbQuestion + vbYesNo + vbDefaultButton2) <> vbYes Then Exit Sub
+    Set app = CadApp()
+    dir = JobFolder(OutputFolder(), "demo")
+    For i = 1 To 2
+        Set demoDoc = app.Documents.Add
+        demoDoc.SetVariable "INSUNITS", 4
+        If i = 1 Then dx = 16000: dy = 10000 Else dx = 12000: dy = 7000
+        AddLine demoDoc.ModelSpace, 0, 0, dx, 0
+        AddLine demoDoc.ModelSpace, dx, 0, dx, dy
+        AddLine demoDoc.ModelSpace, dx, dy, 0, dy
+        AddLine demoDoc.ModelSpace, 0, dy, 0, 0
+        AddLine demoDoc.ModelSpace, dx / 2, 0, dx / 2, dy
+        AddLine demoDoc.ModelSpace, 0, dy / 2, dx, dy / 2
+        file = JoinPath(dir, "demo_" & Format$(i, "00") & ".dwg")
+        If ExistsFile(file) Then Err.Raise 5, , "Demo filename unexpectedly exists"
+        demoDoc.SaveAs file
+        row = FIRST_ROW + i - 1
+        s.Cells(row, 2).NumberFormat = "@"
+        s.Cells(row, 2).Value2 = file
+        s.Cells(row, 13).Value2 = 0
+        s.Cells(row, 14).Value2 = 0
+        s.Cells(row, 15).Value2 = dx
+        s.Cells(row, 16).Value2 = dy
+        s.Cells(row, 1).Value2 = "N"
+        s.Cells(row, COL_FRAME).ClearContents
+        s.Cells(row, COL_VIEWPORT).ClearContents
+        s.Cells(row, COL_ORDER).Value2 = i
+        Set demoDoc = Nothing
+    Next
+    For Each p In Array("A1", "A2", "A3", "A4")
+        paper = CStr(p)
+        Set demoDoc = app.Documents.Add
+        demoDoc.SetVariable "INSUNITS", 4
+        Set b = demoDoc.Blocks.Item(BuiltinBlock(demoDoc, paper))
+        ' Copy the source definition's entities into model space as direct geometry/ATTDEF.
+        Dim objects() As Object, copied As Variant
+        ReDim objects(0 To b.Count - 1)
+        For i = 0 To b.Count - 1
+            Set objects(i) = b.Item(i)
+        Next
+        copied = demoDoc.CopyObjects(objects, demoDoc.ModelSpace)
+        file = JoinPath(dir, "TITLE_" & paper & ".dwg")
+        If ExistsFile(file) Then Err.Raise 5, , "Demo filename unexpectedly exists"
+        demoDoc.SaveAs file
+        demoDoc.Close False
+        Set demoDoc = Nothing
+    Next
+    LogLine "DEMO", 0, "OK", dir
+    MsgBox "New demo DWGs opened. Four frame DWGs in " & dir & ". Select demo rows and create layouts.", vbInformation
+    Exit Sub
+failed:
+    MsgBox "Demo generation stopped: " & Err.Description & ". Review generated files / unsaved new drawing.", vbExclamation
+End Sub
+
+Private Function LayoutAtTab(ByVal doc As Object, ByVal tabIndex As Long) As Object
+    Dim l As Object
+    For Each l In doc.Layouts
+        If Not l.ModelType And l.TabOrder = tabIndex Then
+            Set LayoutAtTab = l
+            Exit Function
+        End If
+    Next
+    Err.Raise 5, , "Invalid layout tab order"
+End Function
+
+Public Sub SelfTest()
+    ' A small native Excel smoke test with no CAD, file I/O or worksheet edits.
+    On Error GoTo failed
+    If Abs(ScaleDenom("1:75") - 75#) > 0.000001 Then Err.Raise 5, , "Scale parser"
+    If SafeName("bad/name") Or SafeName("CON") Or Not SafeName("A-01") Then Err.Raise 5, , "Safe filename"
+    If ExtraColumn("COL:AA") <> 27 Or ExtraColumn("COL:BZ") <> 78 Or CommonAddress("CELL:B40") <> "B40" Then Err.Raise 5, , "Mapping"
+    If DxfPair(2, "CHECKER") <> ("2" & vbCrLf & "CHECKER" & vbCrLf) Then Err.Raise 5, , "DXF writer"
+    If DsdValue("Sheet A-01") <> "Sheet A-01" Then Err.Raise 5, , "DSD field"
+    If Not ValidAttTag("CHECKER_2") Or ValidAttTag("2CHECKER") Then Err.Raise 5, , "Attribute tag"
+    MsgBox "VBA smoke test passed (no CAD connection). Continue with Windows acceptance checklist.", vbInformation
+    Exit Sub
+failed:
+    MsgBox "VBA self-test failed: " & Err.Description, vbCritical
+End Sub
+
+Public Sub RenumberRegister()
+    Dim s As Worksheet, r As Long, seq As Long
+    Set s = WS(SHEETS_NAME)
+    If MsgBox("Assign sequential numbers in AE in current row order? CAD is not changed.", vbQuestion + vbYesNo + vbDefaultButton2) <> vbYes Then Exit Sub
+    For r = FIRST_ROW To LastRow(s)
+        If Len(T(s.Cells(r, 3).Value2)) > 0 Or Len(T(s.Cells(r, 7).Value2)) > 0 Then
+            seq = seq + 1
+            s.Cells(r, COL_ORDER).Value2 = seq
+        End If
     Next
 End Sub

@@ -12,8 +12,12 @@ FILES={"实务版":ROOT/"workbooks"/"CAD-Layout-Manager-实务版.xlsm",
        "演示版":ROOT/"workbooks"/"CAD-Layout-Manager-演示版.xlsm"}
 SOURCE=(ROOT/"src"/"CadLayoutManager.bas").read_text(encoding="utf-8")
 ACTIONS=["ChooseDefaultDWG","OpenSelectedDWGs","ImportLayouts","SelectAllRows","ClearAllRows",
-         "PreviewSelection","CreateLayouts","UpdateAttributes","ExportPDF"]
-CAPTIONS=["选择图纸","打开图纸","读取 CAD","全选","取消全选","执行预检","创建布局","更新图框","分张 PDF"]
+         "PreviewSelection","CreateLayouts","UpdateAttributes","ExportPDF","PublishPDF","ApplyPages","PickModelRect","CreateViewports",
+         "SortTabs","RenameLayouts","ReloadFrames","DeleteLayouts","GenerateLayoutNames","SortRegister","ResetRegister",
+         "ImportProjectInfo","AddAttributeTag","DeleteAttributeTag","GenerateAttdefKit","CreateDemoDWGs","SelfTest","RenumberRegister"]
+CAPTIONS=["选择图纸","打开图纸","读取 CAD","全选","取消全选","执行预检","创建布局","更新图框","分张 PDF",
+          "合并 PDF","批量页面设置","选取模型区域","创建视口","布局排序","布局改名","重载图框","删除布局","生成布局名",
+          "台账排序","清空台账","导入项目资料","添加属性标签","移除属性标签","生成属性 DXF","生成演示 DWG","VBA 自检","顺序编号"]
 VML_NS={"x":"urn:schemas-microsoft-com:office:excel"}
 def normalized(s):return s.replace("\r\n","\n").strip()
 def config(wb):return {r[0].value:r[1].value for r in wb["Config"].iter_rows(min_row=4,max_col=2) if r[0].value}
@@ -62,11 +66,11 @@ class PackagedWorkbookTests(unittest.TestCase):
                 self.assertEqual(wb.active.title,"Sheets")
                 self.assertEqual(wb["Sheets"].freeze_panes,"C5")
                 self.assertEqual(config(wb)["PREBUILT_BUTTONS"],"Y")
-                self.assertEqual(len(wb["Sheets"].data_validations.dataValidation),2)
+                self.assertEqual(len(wb["Sheets"].data_validations.dataValidation),4)
                 if label=="实务版":
                     self.assertIsNone(config(wb)["DEFAULT_DWG"])
                     self.assertIsNone(config(wb)["PROJECT_DEFAULT"])
-                    self.assertTrue(all(wb["Sheets"].cell(r,c).value is None for r in range(5,205) for c in range(1,20)))
+                    self.assertTrue(all(wb["Sheets"].cell(r,c).value is None for r in range(5,205) for c in range(1,33)))
                 else:
                     self.assertEqual(config(wb)["DEFAULT_DWG"],"../samples/demo.dwg")
                     self.assertEqual(config(wb)["PROJECT_DEFAULT"],"虚构示例项目")
@@ -80,7 +84,7 @@ class PackagedWorkbookTests(unittest.TestCase):
         self.assertIn('CommonValue(s.Cells(r, 9).Value2, "PROJECT_DEFAULT")',SOURCE)
         self.assertIn('ElseIf Not updating Or Len(value) > 0 Then',SOURCE)
         self.assertIn('targets.Exists(doc.FullName)',SOURCE)
-        self.assertIn('If action = "CREATE" Or action = "UPDATE" Then',SOURCE)
+        self.assertIn('If IsCadWrite(action) Then',SOURCE)
         self.assertIn('f.CopyFile p, dest, False',SOURCE)
         self.assertNotRegex(SOURCE,r"(?i)\bdoc\.Save(?:As)?\b")
         self.assertNotIn('http://',SOURCE)

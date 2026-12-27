@@ -19,14 +19,20 @@ BUTTONS=[
     ("读取 CAD","ImportLayouts"),("全选","SelectAllRows"),("取消全选","ClearAllRows"),
     ("执行预检","PreviewSelection"),("创建布局","CreateLayouts"),
     ("更新图框","UpdateAttributes"),("分张 PDF","ExportPDF"),
+    ("合并 PDF","PublishPDF"),("批量页面设置","ApplyPages"),("选取模型区域","PickModelRect"),("创建视口","CreateViewports"),
+    ("布局排序","SortTabs"),("布局改名","RenameLayouts"),("重载图框","ReloadFrames"),("删除布局","DeleteLayouts"),("生成布局名","GenerateLayoutNames"),
+    ("台账排序","SortRegister"),("清空台账","ResetRegister"),("导入项目资料","ImportProjectInfo"),("添加属性标签","AddAttributeTag"),
+    ("移除属性标签","DeleteAttributeTag"),("生成属性 DXF","GenerateAttdefKit"),("生成演示 DWG","CreateDemoDWGs"),("VBA 自检","SelfTest"),("顺序编号","RenumberRegister"),
 ]
 COLS=["执行 Y/N","DWG 路径（可留空）","图号","图纸名称","比例","纸型","布局名称","备注",
-      "项目名称","版本","日期","设计人","模型 X1","模型 Y1","模型 X2","模型 Y2","状态","处理说明","更新时间"]
-WIDTHS=[12,28,14,23,11,10,22,20,23,12,17,15,13,13,13,13,15,46,22]
+      "项目名称","版本","日期","设计人","模型 X1","模型 Y1","模型 X2","模型 Y2","状态","处理说明","更新时间",
+      "印刷比例模式","命名页面设置","自定义1","自定义2","自定义3","自定义4","自定义5","自定义6",
+      "旧布局名称","实际图框块名","图框模式","顺序","受管视口句柄"]
+WIDTHS=[12,28,14,23,11,10,22,20,23,12,17,15,13,13,13,13,15,46,22,18,24,17,17,17,17,17,17,24,28,13,10,20]
 
 def excel_content(path:Path,demo:bool):
     book=xlsxwriter.Workbook(path,{"strings_to_formulas":False,"strings_to_urls":False})
-    book.set_properties({"title":"CAD Layout Manager","subject":"CAD 图纸批量管理","author":"CAD Layout Manager","comments":"v0.2 preview; no real engineering drawings"})
+    book.set_properties({"title":"CAD Layout Manager","subject":"CAD 图纸批量管理","author":"CAD Layout Manager","comments":"v0.3 preview; no real engineering drawings"})
     book.set_vba_name("ThisWorkbook")
     sheets=book.add_worksheet("Sheets"); cfg=book.add_worksheet("Config")
     log=book.add_worksheet("Log"); help_ws=book.add_worksheet("Help")
@@ -52,15 +58,18 @@ def excel_content(path:Path,demo:bool):
         for c,(label,width) in enumerate(zip(labels,widths)):
             ws.set_column(c,c,width); ws.write(row,c,label,header)
         ws.set_row(row,32)
-    banner(sheets,"CAD Layout Manager  |  "+("演示版" if demo else "实务版"),"01 选择/打开目标 DWG    02 填表或读取 CAD    03 选中行、预检    04 创建/更新/出图；确认前请备份。",18)
-    sheets.set_row(2,34)
+    banner(sheets,"CAD Layout Manager  |  "+("演示版" if demo else "实务版"),"01 选择/打开目标 DWG    02 填表或读取 CAD    03 选中行、预检    04 创建/更新/出图；确认前请备份。",31)
+    sheets.set_row(2,80)
     fields(sheets,3,COLS,WIDTHS)
     for idx,(caption,macro) in enumerate(BUTTONS):
-        sheets.insert_button(2,0,{"macro":macro,"caption":caption,"width":103,"height":27,"x_offset":5+idx*112,"y_offset":6,
+        sheets.insert_button(2,0,{"macro":macro,"caption":caption,"width":103,"height":27,"x_offset":5+(idx%9)*112,"y_offset":4+(idx//9)*31,
                                   "description":caption})
     for r in range(4,204):
-        for c in range(19):
-            f=(result if c<18 else stamp) if c>=16 else (numbers[r%2] if c in range(12,16) else cells[r%2])
+        for c in range(32):
+            if c in (16,17,28,31): f=result
+            elif c==18: f=stamp
+            elif c in (*range(12,16),30): f=numbers[r%2]
+            else: f=cells[r%2]
             sheets.write_blank(r,c,None,f)
     if demo:
         rows=[
@@ -71,13 +80,16 @@ def excel_content(path:Path,demo:bool):
             for c,value in enumerate(row):
                 sheets.write(r,c,value,numbers[r%2] if isinstance(value,(int,float)) else cells[r%2])
     sheets.data_validation("A5:A10000",{"validate":"list","source":["Y","N"],"input_title":"是否执行","input_message":"仅 Y 行会被处理。","error_title":"请选择 Y 或 N","error_message":"仅允许 Y 或 N。"})
-    sheets.data_validation("F5:F10000",{"validate":"list","source":["A1","A2","A3","A4"]})
-    sheets.autofilter("A4:S204")
+    book.define_name("CLM_PAPERS","=Config!$G$4:$G$103")
+    sheets.data_validation("F5:F10000",{"validate":"list","source":"=CLM_PAPERS"})
+    sheets.data_validation("T5:T10000",{"validate":"list","source":["PAPER","SCALED"],"input_message":"PAPER 图框1:1；SCALED 图框放大N倍并按1:N打印"})
+    sheets.data_validation("AD5:AD10000",{"validate":"list","source":["FRAME","NONE"],"input_message":"NONE 不插入图框，可用于封面"})
+    sheets.autofilter("A4:AF204")
     sheets.freeze_panes(4,2)
     sheets.set_selection("C5")
     sheets.conditional_format("Q5:Q10000",{"type":"text","criteria":"containing","value":"ERROR","format":book.add_format({"bg_color":"#FDE8E6","font_color":"#991B1B"})})
     sheets.conditional_format("Q5:Q10000",{"type":"cell","criteria":"equal to","value":'"OK"',"format":book.add_format({"bg_color":"#DEF3E6","font_color":"#12613D"})})
-    banner(cfg,"项目及打印设置","共用字段填一次即可。Sheets 单行填写时优先使用单行值；选择图纸按钮可自动填默认 DWG。",5)
+    banner(cfg,"项目及打印设置","共用字段填一次即可。Sheets 单行填写时优先使用单行值；G:M 可增补自定义纸型。",12)
     fields(cfg,2,["参数","值（修改此列）","说明","实际属性标签","映射字段","说明"],[24,49,65,23,21,30])
     settings=[
         ("DEFAULT_DWG", "../samples/demo.dwg" if demo else "", "默认 DWG 文件。实务版留空，点“选择图纸”或填本地文件路径。"),
@@ -92,16 +104,36 @@ def excel_content(path:Path,demo:bool):
     ]
     for p in ("A1","A2","A3","A4"):
         settings.extend([(f"BLOCK_{p}",f"CLM_TITLE_{p}","内置横向图框；或已定义的自定义块名"),(f"MEDIA_{p}","","可选，横向规范纸张媒体名")])
-    settings.append(("PREBUILT_BUTTONS","Y","预置按钮标记，不需修改"))
+    for p in ("A1","A2","A3","A4"):
+        settings.extend([(f"TEMPLATE_{p}","","自有、单位毫米、无外部参照的图框 DWG；优先使用此模板，分批独立导入"),
+                         (f"PAGE_{p}","","可选，DWG 内已有的命名页面设置")])
+    settings.extend([
+        ("PRINT_MODE","PAPER","默认 PAPER 为图框1:1；SCALED 为图框放大N倍，按图纸比例打印"),
+        ("PDF_PATTERN","{NUMBER}","单张PDF命名，支持 {NUMBER} / {TITLE} / {LAYOUT}"),
+        ("PUBLISH_NAME","DrawingSet","合并 PDF 的文件名（不含扩展名）"),
+        ("FRAME_LAYER","","图框指定图层；空白保持现状"),
+        ("DEMO_MODE","Y" if demo else "N","演示文件生成按钮仅在演示工作簿可用"),
+        ("PREBUILT_BUTTONS","Y","预置按钮标记，不需修改"),
+    ])
     tags=[(x,x,y) for x,y in (("PROJECT","项目名称"),("NUMBER","图号（必需）"),("TITLE","图名（必需）"),("SCALE","比例"),("PAPER","纸型"),("REV","版本"),("DATE","日期"),("DESIGNER","设计人"))]
     for r,(key,value,description) in enumerate(settings,3):
         cfg.write(r,0,key,body);cfg.write(r,1,value,cells[0]);cfg.write(r,2,description,body); cfg.set_row(r,30)
+    tags.extend([("CHECKER","CELL:B40","审核人"),("APPROVER","CELL:B41","批准人"),("DISCIPLINE","CELL:B42","专业")])
+    tags.extend([(f"CUSTOM_{n}",f"COL:{col}",f"行自定义{n}") for n,col in enumerate(("V","W","X","Y","Z","AA"),1)])
     for r,(tag,field,description) in enumerate(tags,3):
         cfg.write(r,3,tag,cells[1]);cfg.write(r,4,field,cells[1]);cfg.write(r,5,description,body)
+    for col,(label,width) in enumerate(zip(["纸型代码","宽 mm","高 mm","图框块（可选）","模板 DWG（可选）","媒体名（可选）","页面设置（可选）"],[15,12,12,25,40,35,25]),6):
+        cfg.set_column(col,col,width)
+        cfg.write(2,col,label,header)
+    for row,(paper,width,height) in enumerate([("A1",841,594),("A2",594,420),("A3",420,297),("A4",297,210)],3):
+        cfg.write(row,6,paper,cells[0]); cfg.write(row,7,width,numbers[0]); cfg.write(row,8,height,numbers[0])
+    cfg.write(38,0,"自定义共用字段",header); cfg.write(38,1,"值（映射 CELL:B40 起）",header)
+    for i,label in enumerate(("审核人","批准人","专业"),39):
+        cfg.write(i,0,label,body); cfg.write_blank(i,1,None,cells[0])
     cfg.freeze_panes(3,1)
     banner(log,"处理日志","操作结果只保存在此工作簿；出图质量与是否保存 DWG 由人工确认。",4)
     fields(log,2,["时间","操作","行号","结果","详细信息"],[22,16,12,16,100]); log.freeze_panes(3,0)
-    banner(help_ws,"快速使用  |  v0.2 开发预览","内置 VBA 及九个操作按钮；文件未签名，需符合企业宏安全要求；Windows 实机尚待验收。",4)
+    banner(help_ws,"快速使用  |  v0.3 开发预览","内置 VBA 与中文操作按钮；文件未签名，需符合企业宏安全要求；Windows 实机尚待验收。",4)
     for c,width in enumerate([25,24,24,24,24]): help_ws.set_column(c,c,width)
     instructions=[
         ("准备环境","Windows + 桌面 Excel + 支持 COM 的 AutoCAD（建议 2024+ 完整版）。请遵循单位宏安全政策，先用备份副本，勿关闭全局宏安全。"),
@@ -110,11 +142,15 @@ def excel_content(path:Path,demo:bool):
         ("03 从已有 CAD 读取","按钮读取选中行或默认DWG的布局，并追加到台账；新行默认 N。只有已打开的明确目标文件会读取。"),
         ("04 创建图框","在 Sheets 填图号、图名、比例、纸型、布局名，必要时填写模型矩形（毫米）。选 Y 后预检，再点创建布局。"),
         ("05 批量更新","在 Config 或 Sheets 修改图框属性，勾选行，预检后点更新。更新只改属性；空白值保留现有值，选填字段输入 !CLEAR 可清空。"),
-        ("06 分张 PDF","检查 CAD 布局与打印机设置后点击分张PDF，按行输出。合并可使用仓库的独立 PDF 脚本；不同版式需要人工核对。"),
-        ("07 检查与保存","Q:S 列及 Log 记录结果。READY=预检通过，OK=操作未报错，ERROR/BLOCKED=需检查。图纸不会自动保存，核对后自行保存。"),
-        ("演示版","打开 samples/demo.dxf，另存 demo.dwg 并打开。演示版默认文件为相邻 samples 目录下的 demo.dwg，示例行默认不选中。"),
+        ("06 PDF 出图","分张 PDF 按命名规则输出；合并 PDF 调用 AutoCAD 原生 -PUBLISH，跨 DWG 按台账行序。合并前自行保存所选 DWG；SUBMITTED 表示已提交，需核对 CSV 和 PDF 页数。"),
+        ("07 选取视口","选择一行，点选取模型区域，在 AutoCAD 模型空间点两个对角。回到 Excel 点创建视口。N.S. 按区域适配；PAPER 为图框 1:1，SCALED 为图框放大 N 倍。"),
+        ("08 图框与页面","在 Config 设 BLOCK/TEMPLATE、PAGE、FRAME_LAYER。AD=NONE 不插图框；重载仅替换选中引用，旧定义保留。命名页面设置保持原参数。"),
+        ("09 自定义属性","配置实际标签 → 标准字段、COL:V～COL:AA（或 AG～BZ 扩展列）或 CELL:B40 起；添加标签按钮登记共用值，生成属性 DXF 后将 ATTDEF 贴到自有模板。"),
+        ("10 维护台账","点顺序编号或在 AE 填顺序，台账排序按 AE 排整行，布局排序按当前台账行顺序排序所选页签。AB 填旧名称，G 填新名称，布局改名。删除布局须明确确认；清空台账不碰 CAD。"),
+        ("11 检查与保存","Q:S 列及 Log 记录结果。READY=预检通过，OK=操作未报错，ERROR/BLOCKED=需检查。图纸不会自动保存，核对后自行保存。"),
+        ("演示版","启动 AutoCAD，点生成演示 DWG，在独立目录生成两份虚构 DWG 和四份原创模板 DWG。也可手动打开 samples/demo.dxf 并另存；示例行默认不选中。"),
         ("实务版","将实务版另存/复制到自己的项目文件夹，选择已备份真实 DWG。配置常用字段后填表，不需要再次导入或安装 VBA。"),
-        ("重要边界","不自动覆盖已有布局、不自动保存。Windows Excel VBA 编译、COM 创建及 PDF 实机验证仍待完成；本工作簿仅开发预览。"),
+        ("重要边界","不自动覆盖已有布局、不自动保存现有 DWG。Windows Excel VBA 编译、COM 创建及 PDF 实机验证仍待完成；本工作簿仅开发预览。"),
     ]
     for r,(a,b) in enumerate(instructions,3):
         help_ws.write(r,0,a,emph);help_ws.merge_range(r,1,r,4,b,hint);help_ws.set_row(r,46)

@@ -48,8 +48,9 @@ def test_vba_source_invariants():
     assert len({n.lower() for _,n in starts})==len(starts)
     for macro in ("PreviewSelection","CreateLayouts","UpdateAttributes","ExportPDF","ImportLayouts","InstallButtons"):
         assert re.search(r"Public Sub "+macro+r"\(\)",src)
-    for bad in ("Workbook_Open","Auto_Open","Shell(","XMLHTTP","WinHttp","doc.SaveAs","doc.Save "):
+    for bad in ("Workbook_Open","Auto_Open","Shell(","XMLHTTP","WinHttp"):
         assert bad.lower() not in src.lower()
+    assert not re.search(r"(?i)\bdoc\.Save(?:As)?\b",src)
     assert "f.CopyFile p, dest, False" in src
     assert "If bad > 0 Then" in src
     assert "If Not backed.Exists(p) Then" in src
