@@ -34,3 +34,15 @@
 - 预装新 Config、列、映射与演示开关。
 
 上述为结构、格式、静态代码和独立解析测试，不是执行 Excel VBA 或 AutoCAD COM。Windows VBE 编译、DWG 生成、实际图框/比例、CAD 命令、最终 PDF 仍未验证。
+
+## v0.4.0 功能等效增强
+
+2026-12-27，Linux/Python 3.12 重新打包两个 XLSM（31 个按钮、5 张表），22 项测试全部通过，包括：
+
+- 独立 ANTLR VBA 语法解析整份源码，0 个语法错误。初查 v0.3 发现保留字 scale 的声明语法问题，现更名修正；**语法分析不是 Excel VBE 编译**。
+- 保留 16 项 v0.3 回归检查，更新按钮、模块、工作簿页签的预期版本。
+- 完整 A3/A4 图框矩形的比例独立算例、共用值优先和同步/备份/Xref 防护流程、发布见证标记和逐页验证门槛、真实 Windows 隔离验收入口纯结构检查。
+- 独立 pypdf 检查 samples/qa/two-pages.pdf 的两页及经典 xref；CSV 模拟全成功和部分失败，并检查 VBA 对应分支。
+- 五张工作表、共用优先及实际纸型列、发布清单、空白实务版与演示版打包验证。
+
+SelfTestReport 和 SelfTestFixtureReport 可在真实 Excel 中运行；RunDemoAcceptance 仅在带 AutoCAD 的新演示工作簿运行，创建全新合成 DWG。当前没有这两种真实运行结果，不宣称已完成实机验收。

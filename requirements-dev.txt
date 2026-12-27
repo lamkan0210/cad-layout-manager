@@ -4,3 +4,5 @@ pypdf>=5,<7
 xlsxwriter==3.3.5
 pyOpenVBA==6.6.3
 oletools==0.60.2
+antlr4-vba==0.0.68
+antlr4-python3-runtime==4.13.2

@@ -14,10 +14,10 @@ SOURCE=(ROOT/"src"/"CadLayoutManager.bas").read_text(encoding="utf-8")
 ACTIONS=["ChooseDefaultDWG","OpenSelectedDWGs","ImportLayouts","SelectAllRows","ClearAllRows",
          "PreviewSelection","CreateLayouts","UpdateAttributes","ExportPDF","PublishPDF","ApplyPages","PickModelRect","CreateViewports",
          "SortTabs","RenameLayouts","ReloadFrames","DeleteLayouts","GenerateLayoutNames","SortRegister","ResetRegister",
-         "ImportProjectInfo","AddAttributeTag","DeleteAttributeTag","GenerateAttdefKit","CreateDemoDWGs","SelfTest","RenumberRegister"]
+         "ImportProjectInfo","AddAttributeTag","DeleteAttributeTag","GenerateAttdefKit","CreateDemoDWGs","SelfTest","RenumberRegister","SyncSelectedLayouts","AdoptViewport","VerifyPublish","RunDemoAcceptance"]
 CAPTIONS=["选择图纸","打开图纸","读取 CAD","全选","取消全选","执行预检","创建布局","更新图框","分张 PDF",
           "合并 PDF","批量页面设置","选取模型区域","创建视口","布局排序","布局改名","重载图框","删除布局","生成布局名",
-          "台账排序","清空台账","导入项目资料","添加属性标签","移除属性标签","生成属性 DXF","生成演示 DWG","VBA 自检","顺序编号"]
+          "台账排序","清空台账","导入项目资料","添加属性标签","移除属性标签","生成属性 DXF","生成演示 DWG","VBA 自检","顺序编号","同步图纸","接管视口","核验 PDF","原生自动验收"]
 VML_NS={"x":"urn:schemas-microsoft-com:office:excel"}
 def normalized(s):return s.replace("\r\n","\n").strip()
 def config(wb):return {r[0].value:r[1].value for r in wb["Config"].iter_rows(min_row=4,max_col=2) if r[0].value}
@@ -36,9 +36,9 @@ class PackagedWorkbookTests(unittest.TestCase):
                     self.assertFalse(any(n.startswith("xl/externalLinks/") for n in z.namelist()))
                 with ExcelFile(path) as f:
                     self.assertFalse(f.validate())
-                    self.assertEqual(f.module_names(),["ThisWorkbook","Sheet1","Sheet2","Sheet3","Sheet4","CadLayoutManager"])
+                    self.assertEqual(f.module_names(),["ThisWorkbook","Sheet1","Sheet2","Sheet3","Sheet4","Sheet5","CadLayoutManager"])
                     self.assertEqual(normalized(f.get_module("CadLayoutManager")),normalized(SOURCE))
-                    for name in ("ThisWorkbook","Sheet1","Sheet2","Sheet3","Sheet4"):
+                    for name in ("ThisWorkbook","Sheet1","Sheet2","Sheet3","Sheet4","Sheet5"):
                         self.assertTrue(all(l.startswith("Attribute") for l in f.get_module(name).splitlines() if l.strip()))
     def test_independent_extraction(self):
         for label,path in FILES.items():
@@ -47,7 +47,7 @@ class PackagedWorkbookTests(unittest.TestCase):
                 try:
                     macros={f:code for _,_,f,code in p.extract_macros()}
                     self.assertEqual(normalized(macros["CadLayoutManager.bas"]),normalized(SOURCE))
-                    self.assertEqual(set(macros),{"ThisWorkbook.cls","Sheet1.cls","Sheet2.cls","Sheet3.cls","Sheet4.cls","CadLayoutManager.bas"})
+                    self.assertEqual(set(macros),{"ThisWorkbook.cls","Sheet1.cls","Sheet2.cls","Sheet3.cls","Sheet4.cls","Sheet5.cls","CadLayoutManager.bas"})
                     self.assertNotRegex(SOURCE,r"(?im)^\s*(?:Public |Private )?Sub\s+(Workbook_Open|Auto_Open)\b")
                 finally:p.close()
     def test_button_bindings(self):
@@ -62,11 +62,11 @@ class PackagedWorkbookTests(unittest.TestCase):
         for label,p in FILES.items():
             with self.subTest(label=label):
                 wb=load_workbook(p,keep_vba=True)
-                self.assertEqual(wb.sheetnames,["Sheets","Config","Log","Help"])
+                self.assertEqual(wb.sheetnames,["Sheets","Config","Log","Help","Publish"])
                 self.assertEqual(wb.active.title,"Sheets")
                 self.assertEqual(wb["Sheets"].freeze_panes,"C5")
                 self.assertEqual(config(wb)["PREBUILT_BUTTONS"],"Y")
-                self.assertEqual(len(wb["Sheets"].data_validations.dataValidation),4)
+                self.assertEqual(len(wb["Sheets"].data_validations.dataValidation),6)
                 if label=="实务版":
                     self.assertIsNone(config(wb)["DEFAULT_DWG"])
                     self.assertIsNone(config(wb)["PROJECT_DEFAULT"])
@@ -81,7 +81,7 @@ class PackagedWorkbookTests(unittest.TestCase):
                 wb.close()
     def test_vba_guards(self):
         self.assertIn('If Len(raw) = 0 Then raw = Config("DEFAULT_DWG")',SOURCE)
-        self.assertIn('CommonValue(s.Cells(r, 9).Value2, "PROJECT_DEFAULT")',SOURCE)
+        self.assertIn('CommonValue(s.Cells(r, 9).Value2, "PROJECT_DEFAULT", RowCommonMode(s, r))',SOURCE)
         self.assertIn('ElseIf Not updating Or Len(value) > 0 Then',SOURCE)
         self.assertIn('targets.Exists(doc.FullName)',SOURCE)
         self.assertIn('If IsCadWrite(action) Then',SOURCE)
